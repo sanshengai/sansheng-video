@@ -136,10 +136,13 @@ def normalize_loudness(
         "copy",          # 只动音轨, 画面零重编码
         "-af",
         audio_filter,
+        "-ar",
+        "48000",         # loudnorm 内部会升采到 192kHz，显式回 48kHz 防 Linux FFmpeg 6.x 产 192kHz AAC 导致时长偏移与平台不兼容
         "-c:a",
         "aac",
         "-b:a",
         "192k",
+        "-shortest",
         str(out),
     ]
 

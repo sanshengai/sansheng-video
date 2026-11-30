@@ -165,7 +165,7 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
             normalized = Path(temp) / 'normalized.mp4'
             normalize_loudness(str(candidate), normalize_lufs, output_path=str(normalized))
             commands.append(['ffmpeg', '-hide_banner', '-y', '-i', str(candidate), '-c:v', 'copy',
-                             '-af', f'loudnorm=I={normalize_lufs}:TP=-1.5:LRA=11.0', '-c:a', 'aac', '-b:a', '192k', str(normalized)])
+                             '-af', f'loudnorm=I={normalize_lufs}:TP=-1.5:LRA=11.0', '-ar', '48000', '-c:a', 'aac', '-b:a', '192k', '-shortest', str(normalized)])
             candidate = normalized
         result = probe(candidate)
         if abs(float(result['format']['duration']) - duration) > .06:

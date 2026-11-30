@@ -2,6 +2,11 @@
 
 ## [未发布]
 
+修复 Linux 平台 FFmpeg 6.x 下 `normalize_loudness.py` 经 `loudnorm` 重采样至 192 kHz 引发的 AAC 时长偏移问题，确保跨平台音画时长一致与主流播放端兼容。
+
+**修复**
+- **跨平台响度归一化采样率与时长锁（`scripts/normalize_loudness.py`、`scripts/mix_production_audio.py`）**：`loudnorm` 输出显式回采至 `48 kHz` 并加 `-shortest`，消除 Linux FFmpeg 6.x 产 192 kHz AAC 尾部填充导致的时长漂移（`mixed output duration changed`），GitHub Actions Linux CI 全量测试通过。
+
 ## [2.9.1] -- 2026-11-30
 
 补齐开源分发与首体验闭环：新增 GitHub Actions 自动测试与脱敏 CI、30 秒离线可跑通的参考片复刻换品最小示例工程，以及跨宿主 `npx skills add` 安装说明与同步后的插件清单描述；原有功能与脚本契约无破坏性变化。
