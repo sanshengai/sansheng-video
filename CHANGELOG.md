@@ -2,6 +2,8 @@
 
 ## [未发布]
 
+## [2.9.2] -- 2026-11-30
+
 修复 Linux 平台 FFmpeg 6.x 下 `normalize_loudness.py` 经 `loudnorm` 重采样至 192 kHz 引发的 AAC 时长偏移问题，确保跨平台音画时长一致与主流播放端兼容。
 
 **修复**
