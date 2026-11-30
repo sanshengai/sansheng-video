@@ -205,3 +205,35 @@ def test_load_plan_rejects_empty_and_duplicate_shots(tmp_path: Path):
     dup_p.write_text(json.dumps(dup), encoding="utf-8")
     with pytest.raises(ValueError, match="Duplicate"):
         crp.load_plan(dup_p)
+
+
+def test_public_remake_minimal_example_compiles_lints_and_exports_workbench(tmp_path: Path):
+    example_dir = Path(__file__).resolve().parents[1] / "examples" / "remake-minimal"
+    plan_file = example_dir / "remake_plan.json"
+    swap_file = example_dir / "swap_round1.json"
+    assert plan_file.is_file() and swap_file.is_file()
+
+    out_r1 = tmp_path / "r1"
+    wb_r1 = out_r1 / "workbench.html"
+    rc1 = crp.main([
+        str(plan_file), "--swap-file", str(swap_file),
+        "--platform", "seedance", "--segment-max-s", "5",
+        "--out", str(out_r1), "--lint",
+        "--workbench-html", str(wb_r1),
+    ])
+    assert rc1 == 0
+    assert wb_r1.is_file() and "http://" not in wb_r1.read_text(encoding="utf-8")
+
+    # Round 2 cumulative hand swap from example README
+    out_r2 = tmp_path / "r2"
+    rc2 = crp.main([
+        str(plan_file), "--cumulative", "--state", str(out_r1 / "remake_state.json"),
+        "--set-slot", "talent=Presenter hand gently steadying the ceramic flask lid",
+        "--slot-image", "talent=assets/presenter_hand.png",
+        "--platform", "seedance", "--segment-max-s", "5",
+        "--out", str(out_r2), "--lint",
+    ])
+    assert rc2 == 0
+    m2 = json.loads((out_r2 / "upload_manifest.json").read_text(encoding="utf-8"))
+    assert [u["slot_id"] for u in m2["uploads_full"]] == ["product", "talent"]
+

@@ -1,0 +1,119 @@
+{
+  "schema_version": "remake-manifest/1.0",
+  "source": {
+    "video": "source_reference.mp4",
+    "aspect": "9:16",
+    "fps": 24,
+    "duration_s": 9.0,
+    "has_audio": true
+  },
+  "segment_max_s": 5.0,
+  "forbidden_source_terms": [
+    "SourceBrandDemo",
+    "原片示范品牌"
+  ],
+  "shots": [
+    {
+      "id": "S01",
+      "order": 1,
+      "start_s": 0.0,
+      "end_s": 2.0,
+      "duration_s": 2.0,
+      "cut_type": "opening",
+      "camera": "Slow lateral glide past soft dark foreground",
+      "camera_vs_light": "Fixed table edge; warm specular band sweeps gently across subject shoulder",
+      "description": "Amber glass bottle rests on rough dark timber block behind soft foreground bokeh",
+      "contact_chain": "Base sits steadily on timber block; no hands in frame",
+      "mechanism": "Closed cylindrical cap"
+    },
+    {
+      "id": "S02",
+      "order": 2,
+      "start_s": 2.0,
+      "end_s": 4.5,
+      "duration_s": 2.5,
+      "cut_type": "strong",
+      "camera": "Gentle push-in low three-quarter close-up",
+      "camera_vs_light": "Warm directional side key from right; soft shadow falloff left",
+      "description": "Full bottle stands centered on timber block as bottom-right foreground occlusion clears",
+      "contact_chain": "Bottle base remains planted on rough wood surface",
+      "mechanism": "Closed cap; static upright posture"
+    },
+    {
+      "id": "S03",
+      "order": 3,
+      "start_s": 4.5,
+      "end_s": 7.0,
+      "duration_s": 2.5,
+      "cut_type": "strong",
+      "camera": "Locked-off tripod macro shot",
+      "camera_vs_light": "Static grain surface; soft warm haze with subtle drifting dust motes",
+      "description": "Macro texture of rough timber grain under low-angle warm side light",
+      "contact_chain": "No product or hands in frame",
+      "mechanism": "None"
+    },
+    {
+      "id": "S04",
+      "order": 4,
+      "start_s": 7.0,
+      "end_s": 9.0,
+      "duration_s": 2.0,
+      "cut_type": "weak",
+      "camera": "Steady wide static frame",
+      "camera_vs_light": "Consistent warm directional key; soft background bokeh",
+      "description": "Wide closing hero frame of bottle standing upright on timber pedestal",
+      "contact_chain": "Base planted on timber block",
+      "mechanism": "Closed cap"
+    }
+  ],
+  "slots": [
+    {
+      "id": "product",
+      "category": "Product / Core Subject",
+      "status": "keep_source",
+      "affected_shots": ["S01", "S02", "S04"],
+      "original": "Amber thick-walled square glass bottle with matte black cap",
+      "replacement": "",
+      "image": ""
+    },
+    {
+      "id": "scene",
+      "category": "Scene / Background & Surface",
+      "status": "keep_source",
+      "affected_shots": ["S01", "S02", "S03", "S04"],
+      "original": "Rough dark timber pedestal with deep brown soft-focus foreground",
+      "replacement": "",
+      "image": ""
+    },
+    {
+      "id": "lighting",
+      "category": "Lighting / Color & Atmosphere",
+      "status": "keep_source",
+      "affected_shots": ["S01", "S02", "S03", "S04"],
+      "original": "Warm golden directional side light with fine airborne dust",
+      "replacement": "",
+      "image": ""
+    },
+    {
+      "id": "talent",
+      "category": "Talent / Hands & Human Presence",
+      "status": "keep_source",
+      "affected_shots": ["S02", "S04"],
+      "original": "No person in source video",
+      "replacement": "",
+      "image": ""
+    },
+    {
+      "id": "wardrobe",
+      "category": "Wardrobe / Carried Props",
+      "status": "keep_source",
+      "affected_shots": [],
+      "original": "None",
+      "replacement": "",
+      "image": ""
+    }
+  ],
+  "upgrade_suggestions": [
+    "Optional creative upgrade (separate from faithful skeleton): add a 0.8s closing top-down reveal in post."
+  ]
+}

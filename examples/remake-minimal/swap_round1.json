@@ -1,0 +1,12 @@
+{
+  "depth_video": "depth_reference.mp4",
+  "slots": {
+    "product": {
+      "replacement": "Matte off-white ceramic tea flask with brushed steel twist lid, clean unmarked body",
+      "image": "assets/ceramic_flask.png",
+      "shot_overrides": {
+        "S01": "Matte off-white ceramic tea flask with brushed steel lid rests behind soft dark foreground bokeh; warm directional highlight glides softly across matte ceramic curvature without glass refraction"
+      }
+    }
+  }
+}

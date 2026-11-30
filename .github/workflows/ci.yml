@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install FFmpeg and Python test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python3 -m pip install --upgrade pip
+          python3 -m pip install "pytest>=8,<10" numpy Pillow
+
+      - name: Run redact guard on all tracked files
+        run: python3 .githooks/redact_guard.py --all
+
+      - name: Validate SKILL.md frontmatter and plugin manifest version parity
+        run: |
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+
+          skill_md = Path("SKILL.md").read_text(encoding="utf-8")
+          m = re.match(r"^---\n(.*?)\n---\n", skill_md, re.S)
+          assert m, "SKILL.md missing YAML frontmatter"
+          fm = m.group(1)
+          ver_m = re.search(r'^\s*version:\s*"([^"]+)"', fm, re.M)
+          assert ver_m, "SKILL.md missing metadata.version"
+          skill_ver = ver_m.group(1)
+
+          plugin = json.loads(Path(".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+          market = json.loads(Path(".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+          assert plugin["version"] == skill_ver, f"plugin.json {plugin['version']} != SKILL.md {skill_ver}"
+          assert market["plugins"][0]["version"] == skill_ver, (
+              f"marketplace.json {market['plugins'][0]['version']} != SKILL.md {skill_ver}"
+          )
+          print(f"Manifest parity OK: {skill_ver}")
+          PY
+
+      - name: Run full test suite
+        run: python3 -m pytest tests -q

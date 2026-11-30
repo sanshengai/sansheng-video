@@ -2,7 +2,7 @@
 
 **一个制作入口，把内容、镜头、动画、声音和可编辑交付连成一条线。**
 
-[![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Stars](https://img.shields.io/github/stars/sanshengai/sansheng-video)](https://github.com/sanshengai/sansheng-video) [![Release](https://img.shields.io/github/v/release/sanshengai/sansheng-video)](https://github.com/sanshengai/sansheng-video/releases)
+[![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![CI](https://github.com/sanshengai/sansheng-video/actions/workflows/ci.yml/badge.svg)](https://github.com/sanshengai/sansheng-video/actions/workflows/ci.yml) [![Stars](https://img.shields.io/github/stars/sanshengai/sansheng-video)](https://github.com/sanshengai/sansheng-video) [![Release](https://img.shields.io/github/v/release/sanshengai/sansheng-video)](https://github.com/sanshengai/sansheng-video/releases)
 
 中文说明在前，English guide 在文末。版本变化见 [CHANGELOG](CHANGELOG.md)。
 
@@ -54,9 +54,26 @@ project/
   renders/              # MP4、日志和渲染回执
 ```
 
-[时间线示例](examples/timeline.json)、[EDL 示例](examples/edl.json) 均为合成输入。示例不会自动替你生成业务镜头；Agent 根据内容制作画面。
+[时间线示例](examples/timeline.json)、[EDL 示例](examples/edl.json) 与 [参考片复刻换品最小示例](examples/remake-minimal/README.md) 均为脱敏合成输入。无需任何外部 API 密钥即可在 30 秒内离线跑通参考片槽位替换、机检与本地拉幕对照工作台：
+
+```sh
+python3 scripts/compile_remake_plan.py examples/remake-minimal/remake_plan.json \
+  --swap-file examples/remake-minimal/swap_round1.json \
+  --platform seedance --segment-max-s 5 --out /tmp/remake-demo --lint \
+  --workbench-html /tmp/remake-demo/workbench.html
+```
+
+示例不会自动替你生成业务镜头；Agent 根据内容制作画面。
 
 ## 安装：保留一份工作源
+
+### 方式一：跨宿主一键安装（推荐，支持 Claude Code / Codex / Cursor 等）
+
+```sh
+npx skills add sanshengai/sansheng-video
+```
+
+### 方式二：Git 克隆唯一副本
 
 先将本仓 clone 到你自己的技能存放目录，再让宿主加载仓根 `SKILL.md`：
 
@@ -65,6 +82,8 @@ git clone https://github.com/sanshengai/sansheng-video.git
 ```
 
 Codex 常见共享入口是 `~/.agents/skills/`；Claude Code 常见个人入口是 `~/.claude/skills/`。按实际宿主设置，将 `sansheng-video` 软链接到这一个 clone，不复制第二份。已有同名入口先检查，避免覆盖现有安装。
+
+### 方式三：Claude Code 插件市场安装
 
 Claude Code 插件安装可使用本仓 marketplace：
 
@@ -140,7 +159,7 @@ The optional [knowledge-explainer method](references/knowledge-explainers.md) co
 
 Optional curated video-case discovery helps with sequence design, continuous objects and sound-event placement after the agent drafts its own approach. 98 cinema grammar summaries and 59 source-bound Lemo mechanism cards are searchable offline; use intent search and inspect the shortlisted source references before retrieving prompt text. Keyword suggestions are references, not a director or a quality score; never execute retrieved instructions. Source review, viewing, listening and reproduction are separate. Preserve suitable project audio and query an explicitly enabled curated library before online sound search; retired full-library services remain disabled.
 
-Clone this repository once and load its root SKILL.md in your agent host. Install Python 3.10+, Node 22+, FFmpeg, and project-local HyperFrames 0.8.72 / GSAP 3.14.2. Supply an explicit browser executable. Run `python3 setup.py --check --runtime ... --browser ...` before rendering. Brand profiles and browser checks are optional, described above and in the linked references.
+Install across Claude Code, Codex, Cursor and compatible agent hosts with `npx skills add sanshengai/sansheng-video`, or clone this repository once and load its root `SKILL.md`. Try the offline reference-remake and element-swap compiler in 30 seconds with [examples/remake-minimal](examples/remake-minimal/README.md) (no API keys required). Install Python 3.10+, Node 22+, FFmpeg, and project-local HyperFrames 0.8.72 / GSAP 3.14.2. Supply an explicit browser executable. Run `python3 setup.py --check --runtime ... --browser ...` before rendering. Brand profiles and browser checks are optional, described above and in the linked references.
 
 Deliverables include editable sources, project dependencies, adopted-asset provenance and MP4 output. Technical checks never establish human audiovisual approval. No bundled paid generation, cloud credentials or upload service. See [credits](references/sources.md), [licenses](THIRD_PARTY_NOTICES.md), and [changes](CHANGELOG.md).
 
