@@ -74,7 +74,7 @@
 | 模型范式 | 代表入口 | 写法核心差异 |
 |---|---|---|
 | **单图 I2V + 对话代理** | **Muse 网页**（卡：[Muse 交接](muse-handoff.md#适配卡)） | 经对话代理，必须逐镜完整携带精简规则（65–120 词）；只传 1 张本镜首帧图；10 秒取前 6–7 秒；支持连续 7 秒平稳运动或活照片慢推 |
-| **多参考 + 单段多镜** | **Seedance 2.5 / Kling 3.0 / MiniMax H3**（按需补卡） | 支持多图/视频/音频参考，开头显式编号 `@image1` 分工；**单段内切镜必须写明 `切 + 景别`**（禁写“转到/来到”防模型做成连镜摇移）；I2V 不重复描写已入图元素 |
+| **多参考 + 单段多镜（全能参考）** | **Seedance 2.0/2.5 / Kling / MiniMax H3 / MAGI-2**（卡：[参考片复刻与局部元素替换 §四](remake-swap.md#四全能参考入口适配卡8-项实测口径)） | 支持深度/动作参考视频 + 多图主体参考，按序显式编号 `@image1..@imageN`；**单段内切镜必须写明 `Hard cut / 硬切` + 景别**（禁写“转到/来到”防模型做成连镜摇移）；可用 `--profile omni-ref` 或 `compile_remake_plan.py` 编译并校验 `@imageN` 对齐与源品牌词隔离 |
 | **物理模拟与光学敏感** | **Veo 3.1 / Sora 2 / Luma Ray 2 / Wan 2.2**（按需补卡） | 对摄影机/焦段/色温专业词（`50mm f/2.0, 3200K key`）和物理力源因果高度敏感；用明确时间拍点（`0–2s / 2–6s`）控节奏；Veo 前置权重明显，先写景别与主体 |
 | **直连多参考有声对话** | **Grok 等直连 R2V**（由使用项目维护适配卡） | 可多参考带对白与声线；实测禁用 `slow` 类运动暗示，改写正常速度具体动作，对白末尾留 ~1s 自然表情余量 |
 
@@ -106,18 +106,22 @@
 
 ## 七、用镜头表批量拼请求与跨字段矛盾机检
 
-整片镜头写成一张 JSON 镜头表，用 `assemble_shot_requests.py` 按入口编译并运行 `lint_video_prompt.py` 拦截矛盾（光影昼夜冲突、静机配运镜或出画远去、室内词混入村舍、禁声镜混入人声诱因、无字锁配读卷写字、`choose from` 菜单音效、`CUTS TO` 泄漏、词数超预算，以及摄影级警告：空泛风格词缺光学要素、特写配超广角、运动镜混入静止构图锁）：
+整片镜头写成一张 JSON 镜头表，用 `assemble_shot_requests.py` 按入口编译并运行 `lint_video_prompt.py` 拦截矛盾（光影昼夜冲突、静机配运镜或出画远去、室内词混入村舍、禁声镜混入人声诱因、无字锁配读卷写字、`choose from` 菜单音效、`CUTS TO` 泄漏、词数超预算、锁机位静物漂移诱因、参考复刻源品牌词泄露 `source_brand_leak`、`@imageN` 上传序号错位 `ref_index_mismatch`、单段超平台时长上限 `segment_duration_exceeded`，以及摄影级警告：空泛风格词缺光学要素、特写配超广角、运动镜混入静止构图锁）：
 
 ```sh
 # 1. 编译首帧静图提示词（吃结构化 4 决定：光/色/质/构）
 python3 scripts/assemble_shot_requests.py <镜头表> --profile keyframe --lint --out <首帧提示目录>
 # 2. 编译 I2V 连续运动视频请求（自动剥离静止构图与冗余世界观）
 python3 scripts/assemble_shot_requests.py <镜头表> --profile muse-i2v-continuous --lint --out <视频提示目录>
-# 3. 单独校验已有提示词或镜头表
+# 3. 编译多图＋深度参考视频（全能参考）请求
+python3 scripts/assemble_shot_requests.py <镜头表> --profile omni-ref --lint --out <全能参考提示目录>
+# 4. 参考片复刻与增量槽位替换（原版＋替换版双输出、自动按切点分段、SHA-256 绑定）
+python3 scripts/compile_remake_plan.py <remake_plan.json> --swap-file <swap.json> --platform seedance --out <输出目录> --lint
+# 5. 单独校验已有提示词或镜头表
 python3 scripts/lint_video_prompt.py <镜头表或文本> --mode i2v-continuous
 ```
 
-可用 `--profile`：`keyframe`、`muse-i2v-continuous`、`muse-i2v-still`、`muse-i2v-action`、`muse-t2v`、`grok-r2v`、`legacy`（默认，兼容旧 15 段全量台账）。
+可用 `--profile`：`keyframe`、`muse-i2v-continuous`、`muse-i2v-still`、`muse-i2v-action`、`muse-t2v`、`grok-r2v`、`omni-ref`、`legacy`（默认，兼容旧 15 段全量台账）。
 
 **结构化 `locks.style` 示例**（兼容旧字符串）：
 ```json

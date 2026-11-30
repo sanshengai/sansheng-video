@@ -207,3 +207,43 @@ def test_structured_style_splits_keyframe_composition_from_video_motion():
         mode="i2v-continuous",
     ) == []
 
+
+def test_omni_ref_profile_compiles_depth_video_numbered_refs_and_lints_brand_leak():
+    omni_locks = dict(
+        LOCKS,
+        depth_video="depth_ref.mp4",
+        forbidden_source_terms=["SourceBrandX"],
+        refs={
+            "flask": {"file": "flask.png", "use": "replacement product"},
+            "hand": {"file": "hand.png", "use": "presenter hand"},
+        },
+    )
+    s_clean = shot(
+        id="O01",
+        first_frame="Ceramic flask (@image1) on timber table with presenter hand (@image2)",
+        camera="Slow push-in from frame 1",
+        action=["hand turns lid steadily"],
+        ambient="light airborne dust",
+        end_state="lid rests beside flask",
+        ambience="quiet room tone",
+        foley="soft ceramic tap",
+        refs=["flask", "hand"],
+        keep_source_slots=["Scene & Surface", "Lighting"],
+    )
+    compiled = asr.compile_request(s_clean, omni_locks, {"field": {"world": "field"}}, profile="omni-ref")
+    assert "Video Ref: depth_ref.mp4" in compiled
+    assert "@image1 = flask (replacement product); @image2 = hand (presenter hand)" in compiled
+    assert "Keep from source reference: Scene & Surface, Lighting." in compiled
+    assert asr.lint_shot_prompt(
+        asr.shot_dict_for_lint(s_clean, omni_locks, {"field": {"world": "field"}}, profile="omni-ref"),
+        mode="omni-ref",
+    ) == []
+
+    s_leaked = dict(s_clean, first_frame="Bottle with SourceBrandX logo (@image1) and hand (@image2)")
+    leaked_issues = asr.lint_shot_prompt(
+        asr.shot_dict_for_lint(s_leaked, omni_locks, {"field": {"world": "field"}}, profile="omni-ref"),
+        mode="omni-ref",
+    )
+    assert "source_brand_leak" in {x["code"] for x in leaked_issues}
+
+

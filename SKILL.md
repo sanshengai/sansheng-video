@@ -18,7 +18,7 @@ metadata:
 
 | 主线 | 适用场景 | 必读核心（仅读这几份） | 默认不要加载 |
 |---|---|---|---|
-| **路线 A · AI 生成视频** | 逐镜短片、漫剧、历史／绘本动画、角色表演（Muse / Seedance / 可灵 / Grok / Veo / Sora 等） | [生成流水线](references/generated-shots.md)、[电影感与视听设计](references/generated-audiovisual.md)、[镜头请求契约](references/shot-request-template.md)、对应入口适配卡（如 [Muse](references/muse-handoff.md)）；长片选材与揭示镜头加读 [电影感生成短片](references/cinematic-generated-film.md)。**首帧静图联动 `sansheng-image` 的 `board`（`storyboard-frame`）场景** | HyperFrames、Lemo、Opus 案例、宣传片、STEM、网页演示 |
+| **路线 A · AI 生成视频** | 逐镜短片、漫剧、历史／绘本动画、角色表演、参考片复刻与局部换品换人（Muse / Seedance / 可灵 / Grok / Veo / Sora 等） | [生成流水线](references/generated-shots.md)、[电影感与视听设计](references/generated-audiovisual.md)、[镜头请求契约](references/shot-request-template.md)、对应入口适配卡（如 [Muse](references/muse-handoff.md)）；参考片复刻与局部替换加读 [参考片复刻与局部元素替换](references/remake-swap.md)；长片选材与揭示镜头加读 [电影感生成短片](references/cinematic-generated-film.md)。**首帧静图联动 `sansheng-image` 的 `board`（`storyboard-frame`）场景** | HyperFrames、Lemo、Opus 案例、宣传片、STEM、网页演示 |
 | **路线 B · 代码与图解动画** | 文章／课程转视频、产品宣传片、数理推导、网页演示、确定性动效卡片 | 下方 7 阶段主表 + [视觉机制](references/visual-craft.md) + [HyperFrames](references/hyperframes.md) + 对应题材页 | 生成视频 5 份文档与入口适配卡 |
 | **路线 C · 真实媒体与口播剪辑** | 已有真人口播、录屏、实拍 B-roll 剪辑与补音调色 | [媒体编辑](references/media-editing.md)、[EDL 结构](references/edl-schema.md) | 代码动画与生成镜头全链 |
 
@@ -30,6 +30,7 @@ metadata:
 | 续作，或在已认可样板上扩片 | 阶段 1 | 制作单（`continue`），先列已认可组合 |
 | 一次交付多条的系列或批量 | 阶段 1 | 制作单（`series`），再按[系列与批量扩展](references/production.md#系列与批量扩展) |
 | 已有工程局部修改 | 受影响的阶段 | [修订卡](references/production.md#修订卡)；沿用原引擎、内容和约定，不重选风格 |
+| 参考片复刻与局部元素替换 | 阶段 2（路线 A） | 读 [参考片复刻与局部元素替换](references/remake-swap.md)；用 `compile_remake_plan.py` 编译原版与替换版双套请求并过 `--lint` |
 | 只处理素材、声音、首帧或字幕 | 对应阶段 | 不启动全链 |
 
 4. 运行本包的相对路径脚本时，每次显式以 Skill 根为工作目录；终端不一定保留上次的 `cd`。
@@ -86,7 +87,7 @@ metadata:
 - **流程与关卡**：[生成镜头](references/generated-shots.md)（文件即记忆、首帧联动 `sansheng-image`、三态核对、0.5s 抽帧验片与按类复盘）；角色对话或口型另读 [配音的对话表演](references/tts.md#角色对话的表演)。
 - **电影感与视听**：[电影感与视听设计](references/generated-audiovisual.md)（5 个导演决定、光影/焦段光学速查、可复用风格模块与混搭规则、审美按层诊断表、原生声音与后期配乐分工、切点电平平滑）。
 - **提示词契约与编译**：[镜头请求契约](references/shot-request-template.md)（首帧 4 决定 vs 视频 Delta 分工、结构化风格锁、`assemble_shot_requests.py` 多档编译、`lint_video_prompt.py` 跨字段与摄影机检、多模型范式速查、技术+审美双轨返修）。
-- **入口适配卡**：每个生成入口一张卡，已有 [Muse](references/muse-handoff.md)（含连续 7 秒运动与网页实测）；新入口按契约补卡，不另写模板。
+- **入口适配卡**：每个生成入口一张卡，已有 [Muse](references/muse-handoff.md)（含连续 7 秒运动与网页实测）；多图＋深度参考视频复刻与换品换人读 [参考片复刻与局部元素替换](references/remake-swap.md)（含 Seedance / 可灵 / MiniMax H3 / MAGI-2 全能参考适配卡、`compile_remake_plan.py` 增量槽位编译与可选离线 HTML 工作台）。
 - **可选专项**：1～10 分钟无对白／史诗叙事短片读 [电影感生成短片](references/cinematic-generated-film.md)（选材、大景尺度与揭示镜头）；日式手绘奇幻读 [日式手绘奇幻风格包](references/hand-drawn-fantasy-style.md)。
 
 **路线 B · 代码与图解动画（仅代码视频任务读取）**

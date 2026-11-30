@@ -192,3 +192,83 @@ def test_locked_still_drift_trigger_catches_bad_allows_negated_and_mutates():
         assert "locked_still_drift_trigger" not in {x["code"] for x in lvp.lint_shot_prompt(bad_water, mode="i2v-still")}
 
 
+def test_omni_ref_remake_gates_and_mutations():
+    # 1. Source brand/copy leak is caught (both ASCII word and CJK phrase)
+    leaked = {
+        "id": "P01",
+        "raw_prompt": "Hard cut; ceramic bottle replaces AcmeBrand bottle on wooden block (@image1). No 原片商标字样.",
+        "forbidden_source_terms": ["AcmeBrand", "原片商标字样"],
+        "ref_count": 1,
+        "no_speech": False,
+    }
+    issues = lvp.lint_shot_prompt(leaked, mode="omni-ref")
+    assert any(x["code"] == "source_brand_leak" and x["severity"] == "error" for x in issues)
+
+    # 2. @imageN out-of-range and unreferenced upload slots are both caught
+    bad_oob = {
+        "id": "P02",
+        "raw_prompt": "Product swapped to @image1 and talent swapped to @image3.",
+        "ref_count": 2,
+        "no_speech": False,
+    }
+    assert "ref_index_mismatch" in {x["code"] for x in lvp.lint_shot_prompt(bad_oob, mode="omni-ref")}
+
+    bad_missing = {
+        "id": "P03",
+        "raw_prompt": "Only @image1 is mentioned even though two images are uploaded.",
+        "ref_count": 2,
+        "no_speech": False,
+    }
+    assert "ref_index_mismatch" in {x["code"] for x in lvp.lint_shot_prompt(bad_missing, mode="omni-ref")}
+
+    # 3. Segment duration exceeding platform limit is caught
+    bad_dur = {
+        "id": "P04",
+        "raw_prompt": "Opening; steady macro glide on ceramic flask (@image1).",
+        "ref_count": 1,
+        "segment_duration_s": 12.4,
+        "max_duration_s": 10.0,
+        "no_speech": False,
+    }
+    assert "segment_duration_exceeded" in {x["code"] for x in lvp.lint_shot_prompt(bad_dur, mode="omni-ref")}
+
+    # Clean omni-ref multi-shot prompt (mixing moving S01 and locked-off S02 across a hard cut) passes
+    clean_omni = {
+        "id": "P05",
+        "raw_prompt": (
+            "S01 (0.00s-2.50s): Opening; Camera: Slow push-in on ceramic flask (@image1).\n"
+            "S02 (2.50s-5.00s): Hard cut; Camera: Locked-off tripod macro; hand steadies lid (@image2)."
+        ),
+        "forbidden_source_terms": ["AcmeBrand", "原片商标字样"],
+        "ref_count": 2,
+        "segment_duration_s": 9.5,
+        "max_duration_s": 10.0,
+        "no_speech": False,
+    }
+    assert lvp.lint_shot_prompt(clean_omni, mode="omni-ref") == []
+
+    # Intra-shot conflict inside an omni-ref multi-shot prompt MUST still be caught
+    bad_intra_shot = {
+        "id": "P06",
+        "raw_prompt": "S01 (0.00s-2.50s): Opening; Locked-off tripod shot with slow push-in toward flask (@image1).",
+        "ref_count": 1,
+        "no_speech": False,
+    }
+    assert "camera_action_conflict" in {x["code"] for x in lvp.lint_shot_prompt(bad_intra_shot, mode="omni-ref")}
+
+    # Mutation proofs: disabling REF_TAG_RE or _term_pattern stops rejecting respective defects
+    never = re.compile(r"(?!x)x")
+    bad_dangling = {
+        "id": "P07",
+        "raw_prompt": "Opening; ceramic flask (@image1) on wooden block.",
+        "ref_count": 0,
+        "no_speech": False,
+    }
+    assert "ref_index_mismatch" in {x["code"] for x in lvp.lint_shot_prompt(bad_dangling, mode="omni-ref")}
+    with mock.patch.object(lvp, "REF_TAG_RE", never):
+        assert "ref_index_mismatch" not in {x["code"] for x in lvp.lint_shot_prompt(bad_dangling, mode="omni-ref")}
+    with mock.patch.object(lvp, "_term_pattern", return_value=never):
+        assert "source_brand_leak" not in {x["code"] for x in lvp.lint_shot_prompt(leaked, mode="omni-ref")}
+
+
+

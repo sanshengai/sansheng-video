@@ -18,6 +18,7 @@
 | [WaterDJiang/Wattter_openSkills](https://github.com/WaterDJiang/Wattter_openSkills) | 工程版本、素材与渲染关联、帧检查 | 复用本项目单套机制 |
 | [Vincentwei1021/video-shotcraft](https://github.com/Vincentwei1021/video-shotcraft) | 镜头卡、构图、衔接和可编辑性 | 合并流程，不新建工作台 |
 | [ManimCommunity/manim](https://github.com/ManimCommunity/manim)、[motion-canvas/motion-canvas](https://github.com/motion-canvas/motion-canvas) | 公式项级变形、色彩代数绑定、预采样动点轨迹，以及单变量状态同源驱动图形与读数 | 教学表达机制内化为自写 `scripts/stem_kit.py` 与 `references/stem-explainers.md`；未复制上游源码，不安装或捆绑 Manim、LaTeX、Motion Canvas 运行时 |
+| 公开广告复刻工作流思路（深度参考视频控运镜、未传默认沿用原片的槽位局部替换、原版与替换版双交付及离线拉幕对照） | 逐镜切点边界打包、扫光反光与物理运镜分离、源品牌词隔离、多轮累加槽位替换、SHA-256 绑定与单文件离线对照工作台 | 抽象为中性开源实现 `scripts/compile_remake_plan.py`、`references/remake-swap.md` 与 `lint_video_prompt.py` 三项机检；未复制任何闭源源码、提示词或素材，强制商用剥离原片音轨与版权边界 |
 
 来源未确认的 archival-doc 未安装、未捆绑、未计入能力。借鉴方法不代表逐项复制上游代码或已达到其成片质量。
 

@@ -2,6 +2,16 @@
 
 ## [未发布]
 
+新增参考片复刻与局部元素替换工作流（含深度参考视频＋多图全能参考编译、增量槽位替换、三项复刻机检闸门与可选离线 HTML 工作台），让已有的 AI 生成视频路线可直接承接“借鉴优秀短片结构并替换部分主体／场景／人物”的生产任务；所有既有路线与默认参数完全向后兼容。
+
+**新增**
+- **参考片复刻与局部元素替换编译链（`scripts/compile_remake_plan.py`、`references/remake-swap.md`）**：纯标准库实现，读取结构化逐镜清单后按目标平台时长上限（Seedance / Kling / MiniMax H3 / MAGI-2 / 单图 I2V）在真实切点处自动打包为 `P01..Pn`；支持 `product / scene / lighting / talent / wardrobe` 等槽位「未传默认沿用原片」与 `--cumulative` 多轮累加替换，同时产出「原版高保真复刻」与「元素替换版」双套提示词、按段重排的 `@image1..@imageM` 上传清单与 SHA-256 防错绑定；可选 `--workbench-html` 导出零外部依赖的单文件离线对照工作台（原片／深度视频／复刻片拉幕对比＋一键复制＋平台操作指引），并默认开启商用音频剥离合规提示。
+- **全能参考编译档位（`assemble_shot_requests.py --profile omni-ref`）**：支持在通用镜头表直接编译带深度／动作参考视频与 `@image1..@imageN` 编号的多参考镜头请求，并接入 `--lint` 自动校验。
+- **复刻与多参考三项硬拦截机检（`lint_video_prompt.py` 新增 `omni-ref` 模式）**：拦截原片禁用品牌词／卖点泄露（`source_brand_leak`）、正文 `@imageN`/`@图片N` 与上传数量错位或遗漏（`ref_index_mismatch`）以及分段时长超出目标平台上限（`segment_duration_exceeded`），支持 CLI `--forbidden-terms` 与 `--ref-count`，附正反例与变异单测。
+
+**改进**
+- `SKILL.md`、`references/shot-request-template.md`、`references/sources.md` 与 `README.md` 补充参考片复刻双路径（首帧重绘＋I2V 与深度视频＋多图全能参考）与 8 项全能参考入口适配卡。
+
 ## [2.8.0] -- 2026-11-27
 
 为锁机位静物/空景视频提示词新增防漂移静态拦截，在送入 I2V 生成前提前挡住易诱发溢水、扫光与亮度跳变的微动措辞。

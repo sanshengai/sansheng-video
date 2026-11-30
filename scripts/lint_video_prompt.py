@@ -18,9 +18,12 @@ DEFAULT_MAX_WORDS: dict[str, int] = {
     "i2v-continuous": 120,
     "t2v": 150,
     "r2v-dialogue": 150,
+    "omni-ref": 420,
     "keyframe": 220,
     "legacy": 320,
 }
+
+REF_TAG_RE = re.compile(r"@(?:image|img|图片)\s*(\d+)", re.I)
 
 # Strip negated phrases ("no speech, no dialogue", "zero pan, tilt, zoom or dolly")
 # while stopping before positive clauses (", riders gallop away", "; at most one...").
@@ -172,6 +175,83 @@ def _field(shot: dict, *names: str) -> str:
     return ""
 
 
+def _term_pattern(term: str) -> re.Pattern[str]:
+    clean = term.strip()
+    escaped = re.escape(clean)
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]*[A-Za-z0-9]|[A-Za-z0-9]", clean):
+        return re.compile(rf"\b{escaped}\b", re.I)
+    return re.compile(escaped, re.I)
+
+
+def _check_remake_gates(shot: dict, combined: str, mode: str) -> list[dict]:
+    findings: list[dict] = []
+
+    # 10. Source brand / copy isolation (forbidden_source_terms must not leak anywhere into remake prompts)
+    forbidden = shot.get("forbidden_source_terms") or []
+    if isinstance(forbidden, str):
+        forbidden = [t.strip() for t in forbidden.split(",") if t.strip()]
+    leaked: list[str] = []
+    for raw_term in forbidden:
+        term = str(raw_term).strip()
+        if not term:
+            continue
+        if _term_pattern(term).search(combined):
+            leaked.append(term)
+    if leaked:
+        findings.append({
+            "code": "source_brand_leak",
+            "severity": "error",
+            "message": f"Prompt leaks forbidden source brand/copy term(s): {', '.join(leaked)}.",
+        })
+
+    # 11. Multi-reference @imageN / @图片N index alignment against uploaded reference count
+    ref_count = shot.get("ref_count")
+    if ref_count is None and isinstance(shot.get("uploads"), list):
+        ref_count = len(shot["uploads"])
+    if ref_count is not None:
+        try:
+            ref_n = int(ref_count)
+        except (TypeError, ValueError):
+            ref_n = -1
+        if ref_n >= 0:
+            found_indices = sorted({int(m.group(1)) for m in REF_TAG_RE.finditer(combined)})
+            out_of_range = [i for i in found_indices if i < 1 or i > ref_n]
+            if out_of_range:
+                findings.append({
+                    "code": "ref_index_mismatch",
+                    "severity": "error",
+                    "message": (
+                        f"Prompt references @image index(es) {out_of_range} outside declared upload count 1..{ref_n}."
+                    ),
+                })
+            elif ref_n > 0 and (mode == "omni-ref" or shot.get("require_all_refs")):
+                missing = [i for i in range(1, ref_n + 1) if i not in found_indices]
+                if missing:
+                    findings.append({
+                        "code": "ref_index_mismatch",
+                        "severity": "error",
+                        "message": (
+                            f"Uploaded reference image slot(s) {missing} are never cited via @imageN/@图片N in prompt."
+                        ),
+                    })
+
+    # 12. Segment duration ceiling check
+    seg_dur = shot.get("segment_duration_s")
+    max_dur = shot.get("max_duration_s")
+    if seg_dur is not None and max_dur is not None:
+        try:
+            if float(seg_dur) > float(max_dur) + 0.05:
+                findings.append({
+                    "code": "segment_duration_exceeded",
+                    "severity": "error",
+                    "message": f"Segment duration {float(seg_dur):.2f}s exceeds target model limit {float(max_dur):.2f}s.",
+                })
+        except (TypeError, ValueError):
+            pass
+
+    return findings
+
+
 def _word_count(text: str) -> int:
     return len(re.findall(r"\S+", text or ""))
 
@@ -251,13 +331,26 @@ def lint_shot_prompt(
     act_move = bool(CAM_MOVE_RE.search(act_src))
     act_exit = bool(ACTION_EXIT_RE.search(act_src))
     if not camera and raw_prompt:
-        raw_clean = strip_negated_clauses(raw_prompt)
-        if CAM_STATIC_RE.search(raw_clean) and (CAM_MOVE_RE.search(raw_clean) or ACTION_EXIT_RE.search(raw_clean)):
-            findings.append({
-                "code": "camera_action_conflict",
-                "severity": "error",
-                "message": "Static/locked-off camera conflicts with camera movement or subject exiting frame.",
-            })
+        if mode == "omni-ref":
+            # Multi-shot omni-ref prompts may validly mix a moving shot with a later locked-off shot after a cut;
+            # check static-vs-move contradictions per line/shot rather than across separate cuts.
+            for line in raw_prompt.splitlines():
+                line_clean = strip_negated_clauses(line)
+                if CAM_STATIC_RE.search(line_clean) and (CAM_MOVE_RE.search(line_clean) or ACTION_EXIT_RE.search(line_clean)):
+                    findings.append({
+                        "code": "camera_action_conflict",
+                        "severity": "error",
+                        "message": "Static/locked-off camera conflicts with camera movement or subject exiting frame within a shot.",
+                    })
+                    break
+        else:
+            raw_clean = strip_negated_clauses(raw_prompt)
+            if CAM_STATIC_RE.search(raw_clean) and (CAM_MOVE_RE.search(raw_clean) or ACTION_EXIT_RE.search(raw_clean)):
+                findings.append({
+                    "code": "camera_action_conflict",
+                    "severity": "error",
+                    "message": "Static/locked-off camera conflicts with camera movement or subject exiting frame.",
+                })
     elif (cam_static and not cam_move and (act_move or act_exit)) or (cam_move and not cam_static and act_static) or (act_static and act_exit):
         findings.append({
             "code": "camera_action_conflict",
@@ -344,7 +437,7 @@ def lint_shot_prompt(
             "message": "Close-up/portrait shot uses an ultra-wide lens that distorts faces; switch to 35mm, 50mm or 85mm.",
         })
 
-    if mode in ("i2v-still", "i2v-action", "i2v-continuous", "t2v", "r2v-dialogue"):
+    if mode in ("i2v-still", "i2v-action", "i2v-continuous", "t2v", "r2v-dialogue", "omni-ref"):
         has_move = cam_move or act_move or (not camera and bool(CAM_MOVE_RE.search(optics_clean)))
         if has_move and STATIC_COMPOSITION_LOCK_RE.search(strip_negated_clauses(f"{start} {raw_prompt}")):
             findings.append({
@@ -368,7 +461,10 @@ def lint_shot_prompt(
                 ),
             })
 
-    # 10. Word budget warning
+    # 10-12. Remake & multi-reference omni-ref gates (source brand leak, @imageN alignment, segment duration)
+    findings.extend(_check_remake_gates(shot, raw_prompt or combined, mode))
+
+    # 13. Word budget warning
     limit = max_words if max_words is not None else DEFAULT_MAX_WORDS.get(mode, 120)
     words = _word_count(raw_prompt or combined)
     if words > limit:
@@ -392,6 +488,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--mode", default="i2v-action", choices=sorted(DEFAULT_MAX_WORDS))
     ap.add_argument("--max-words", type=int, default=None)
     ap.add_argument("--architectural-lock", action="store_true", help="Apply locked still-life drift-trigger checks.")
+    ap.add_argument("--forbidden-terms", default="", help="Comma-separated source brand/copy terms forbidden in output.")
+    ap.add_argument("--ref-count", type=int, default=None, help="Declared uploaded reference image count for @imageN checks.")
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args(argv)
 
@@ -402,13 +500,22 @@ def main(argv: list[str] | None = None) -> int:
     else:
         items = [{"id": args.input.stem, "raw_prompt": raw}]
 
+    cli_forbidden = [t.strip() for t in args.forbidden_terms.split(",") if t.strip()]
     results = []
     has_error = False
     for idx, item in enumerate(items):
         sid = item.get("id") or f"shot-{idx + 1}"
-        if args.architectural_lock and not item.get("architectural_lock"):
-            item = {**item, "architectural_lock": True}
-        issues = lint_shot_prompt(item, mode=args.mode, max_words=args.max_words)
+        patched = dict(item)
+        if args.architectural_lock and not patched.get("architectural_lock"):
+            patched["architectural_lock"] = True
+        if cli_forbidden:
+            existing = patched.get("forbidden_source_terms") or []
+            if isinstance(existing, str):
+                existing = [t.strip() for t in existing.split(",") if t.strip()]
+            patched["forbidden_source_terms"] = list(dict.fromkeys([*existing, *cli_forbidden]))
+        if args.ref_count is not None and patched.get("ref_count") is None:
+            patched["ref_count"] = args.ref_count
+        issues = lint_shot_prompt(patched, mode=args.mode, max_words=args.max_words)
         if any(x["severity"] == "error" for x in issues):
             has_error = True
         results.append({"id": sid, "issues": issues})

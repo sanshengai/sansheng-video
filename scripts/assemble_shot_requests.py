@@ -22,7 +22,7 @@ SHOT_FIELDS = ("id", "segment", "first_frame", "action", "camera", "ambient", "e
                "ambience", "foley")
 WINDOWS = ("0-3s", "3-7s", "7-10s")
 MUSIC_NONE = "none (no background music; the score is added in post)"
-PROFILES = ("legacy", "keyframe", "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous", "muse-t2v", "grok-r2v")
+PROFILES = ("legacy", "keyframe", "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous", "muse-t2v", "grok-r2v", "omni-ref")
 _GROK_SLOW_RE = re.compile(r"\bslow(?:ly|er|est|ing)?\b", re.I)
 STYLE_KEYFRAME_ORDER = ("anchor", "light", "color", "texture", "composition", "mood")
 STYLE_VIDEO_ORDER = ("anchor", "light", "color", "texture", "motion", "mood")
@@ -263,6 +263,30 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
         ]
         return "\n".join(line for line in lines if line.strip())
 
+    if profile == "omni-ref":
+        main, tail = _format_action_windows(shot)
+        refs = locks.get("refs", {})
+        lines = []
+        depth_ref = shot.get("depth_video") or locks.get("depth_video")
+        if depth_ref:
+            lines.append(f"Video Ref: {depth_ref} (follow camera trajectory, timing and spatial geometry).")
+        if shot.get("refs"):
+            lines.append("Image Refs: " + "; ".join(
+                f"@image{i} = {r} ({refs[r]['use']})" for i, r in enumerate(shot["refs"], 1)) + ".")
+        keep_slots = shot.get("keep_source_slots") or []
+        if keep_slots:
+            lines.append("Keep from source reference: " + ", ".join(str(x) for x in keep_slots) + ".")
+        if shot.get("first_frame"):
+            lines.append(f"Scene: {sentence(shot['first_frame'])}")
+        if char_anchors:
+            lines.append(f"Subjects: {char_anchors}.")
+        lines.append(f"Camera: {sentence(shot['camera'])}")
+        lines.append(f"Action: {main}. {tail}.")
+        lines.append(f"Ambient: {sentence(shot['ambient'])}")
+        lines.append(_guard_line(shot))
+        lines.append(_audio_line(shot))
+        return "\n".join(line for line in lines if line.strip())
+
     # grok-r2v
     main, tail = _format_action_windows(shot)
     for field_name, val in (("camera", shot["camera"]), ("action", main), ("end_state", tail)):
@@ -303,6 +327,7 @@ def _lint_mode_for(profile):
         "muse-i2v-continuous": "i2v-continuous",
         "muse-t2v": "t2v",
         "grok-r2v": "r2v-dialogue",
+        "omni-ref": "omni-ref",
     }[profile]
 
 
@@ -324,7 +349,7 @@ def shot_dict_for_lint(shot, locks, segments, style="default", profile="legacy")
             "indoor": shot.get("indoor"),
             "no_speech": False,
         }
-    return {
+    out = {
         "id": shot["id"],
         "raw_prompt": compiled,
         "start": start_txt,
@@ -337,6 +362,14 @@ def shot_dict_for_lint(shot, locks, segments, style="default", profile="legacy")
         "indoor": shot.get("indoor"),
         "no_speech": profile != "grok-r2v" or not bool((shot.get("dialogue") or "").strip()),
     }
+    if profile == "omni-ref":
+        out["ref_count"] = len(shot.get("refs") or [])
+        if locks.get("forbidden_source_terms") or shot.get("forbidden_source_terms"):
+            out["forbidden_source_terms"] = list(dict.fromkeys([
+                *(locks.get("forbidden_source_terms") or []),
+                *(shot.get("forbidden_source_terms") or []),
+            ]))
+    return out
 
 
 def main():
