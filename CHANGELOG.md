@@ -2,6 +2,17 @@
 
 ## [未发布]
 
+沉淀 300 集长系列全链路视频批产经验：新增原片切镜与曝光稳态定量预筛器、锁机位静物凹槽/五金反光与单图 I2V 高危运镜提示词机检、字幕高亮词与竖版安全区前置对齐闸门，并补齐多车道浏览器调度对账、固定片头片尾双轨钉死与 1x 零丢帧实播验收规范；既有命令与配置完全向后兼容。
+
+**新增**
+- **生成原片稳态与裁剪窗口定量预筛（`scripts/audit_clip_stability.py`）**：根据切镜时间戳、分段亮度均值（`lums`）与邻帧像素误差（`maes`）自动判定原片可用性 -- 最长无切镜区间不足需求时长直接判 `AUTO_REJECT_CUT` 免人工看片，后半段持续压暗判 `EXPOSURE_DRIFT`，对仅在 `0--1.5s` 存在首帧落位微调而中后段锁死的镜头自动推荐 `0.25s` 网格对齐的 `EARLY_SETTLE_RESCUE` 裁剪窗口，大幅降低无效重抽。
+- **锁机位静物几何/高光拦截与单图 I2V 变形预警（`scripts/lint_video_prompt.py`）**：`locked_still` / `architectural_lock` 模式新增 `locked_still_cavity_hardware_risk`，拦截易诱发 I2V 尾部亮度塌陷与细件蠕动的凹槽容器（砚台/托盘/碗盒）、链条搭扣卡尺及镜面高光（支持否定句豁免）；单图 I2V 模式新增 `i2v_orbit_or_morph_prop` 预警 `360 orbit`、`whip pan` 及开合折扇等高变形动作。
+- **字幕高亮词、句引用与竖版全面屏安全区前置对齐（`scripts/check_readability.py`）**：自动核查双语/教学时间线中高亮词 `spans` 与宿主句子的精确匹配（拉丁词做整词边界匹配以捕获词根与变形词失配，中文做精确子串匹配）、知识卡 `sentence_ref` 完整性、单卡释义字数溢出及 9:16 竖版 20:9 全面屏安全区（`x 120--940`, `y <= 1600`），并新增 `--strict-alignment` 批产硬闸门。
+
+**改进**
+- **Muse 多车道调度、空 DOM 对账与纯平暗室配方（`references/muse-handoff.md`、`references/shot-request-template.md`）**：补充主力快道与爬坡道分层、尾盘单车道单镜零等待并发、对话代理仅回「已生成」文本却无 `<video>` 节点的 DOM 三步对账、状态码禁裸子串匹配，以及高危镜头 90 度纯平无侧壁哑光静物替代首帧配方。
+- **系列片头片尾、音效克制与归档看板规范（`references/production.md`、`references/generated-shots.md`、`SKILL.md`）**：明确固定片头片尾「静音母版 + 独立烘焙 WAV 混音一次」防尾音越界、禁止同镜首帧放大垫头叠回视频防画幅回跳、独享 1x 实播前等待系统负载回落，以及本地归档看板 `file://` 自动桥接与 macOS 15+ 本地网络 TCC 非孤儿守护约束；同步精简 `SKILL.md` 顶层描述降低多 Agent 初始上下文占用。
+
 ## [2.9.2] -- 2026-11-30
 
 修复 Linux 平台 FFmpeg 6.x 下 `normalize_loudness.py` 经 `loudnorm` 重采样至 192 kHz 引发的 AAC 时长偏移问题，确保跨平台音画时长一致与主流播放端兼容。

@@ -78,15 +78,15 @@
 | **物理模拟与光学敏感** | **Veo 3.1 / Sora 2 / Luma Ray 2 / Wan 2.2**（按需补卡） | 对摄影机/焦段/色温专业词（`50mm f/2.0, 3200K key`）和物理力源因果高度敏感；用明确时间拍点（`0–2s / 2–6s`）控节奏；Veo 前置权重明显，先写景别与主体 |
 | **直连多参考有声对话** | **Grok 等直连 R2V**（由使用项目维护适配卡） | 可多参考带对白与声线；实测禁用 `slow` 类运动暗示，改写正常速度具体动作，对白末尾留 ~1s 自然表情余量 |
 
-## 五、发送前自查
+## 五、发送前自查（Wave 0 静态前置审计）
 
-逐镜过一遍下面的问题；完整的三态核对方法见 [生成镜头 · 生成前核对实际动作](generated-shots.md#生成前核对实际动作)。
+在消耗配音、首帧生图与视频生成额度前，先对整批剧本与分镜台账做一轮零成本静态审计（可配合 `lint_video_prompt.py` 与 `check_readability.py --strict-alignment` 批量执行）；完整的三态核对方法见 [生成镜头 · 生成前核对实际动作](generated-shots.md#生成前核对实际动作)。
 
-- 首帧本身的光影、色彩、质感、焦段是否已达标？（首帧发平，视频救不回来）
-- 动作能否从**实际首帧**里人物现在的姿势自然接着演？有无状态切换或多人同时各动各的？
-- 运动镜里是否已去掉“保持构图不变”冲突句？特写是否避开了超广角？
-- 道具在用之前是否已在场？力从哪里来？`CAST` 与 `END STATE` 人数一致吗？
-- 无对白镜是否已清干净人声诱发词与 `choose from:`？`CUTS TO` 是否已剥离出模型文本？
+- **字幕与卡片对齐**：高亮关键词 `spans` 是否为原句精确匹配（拉丁词做整词边界匹配，防词根 `sail` 漏匹配变形词 `sailed`）？知识卡引用的 `sentence_ref` 是否存在？竖版释义字数是否控制在单卡上限内？
+- **首帧光学与几何安全**：首帧本身的光影、色彩、质感、焦段是否已达标？锁机位俯拍静物是否已剔除凹槽容器（砚台/托盘/碗盒）、细链搭扣卡尺与镜面高光（`locked_still_cavity_hardware_risk`）？非晨昏段落是否禁写了可见太阳圆盘与 `sunset/fading light` 变光词？
+- **单图 I2V 运镜与易变形道具降级**：单图 I2V 是否避开了 `360 orbit` 环绕、`whip pan` 甩镜，以及开合折扇、大幅摆动流苏、展开有字竹简等高变形率动作（`i2v_orbit_or_morph_prop`）？
+- **动作与构图锁自洽**：动作能否从**实际首帧**人物现有姿势自然续演？运动镜是否已去掉 `keep exact composition` 静止构图锁？特写是否避开了超广角？
+- **声画与切镜隔离**：无对白镜是否已清干净人声诱发词与 `choose from:`？`CUTS TO` 是否已剥离出模型文本？单镜需求时长是否留足起幅裁剪余量（10 秒 I2V 建议单镜需求 `<= 7.0s`、硬上限 `<= 7.5s`）？
 
 ## 六、返修：先分型，再决定重抽还是改
 
@@ -117,8 +117,10 @@ python3 scripts/assemble_shot_requests.py <镜头表> --profile muse-i2v-continu
 python3 scripts/assemble_shot_requests.py <镜头表> --profile omni-ref --lint --out <全能参考提示目录>
 # 4. 参考片复刻与增量槽位替换（原版＋替换版双输出、自动按切点分段、SHA-256 绑定）
 python3 scripts/compile_remake_plan.py <remake_plan.json> --swap-file <swap.json> --platform seedance --out <输出目录> --lint
-# 5. 单独校验已有提示词或镜头表
+# 5. 单独校验已有提示词或镜头表（锁机位静物可加 --architectural-lock 拦截漂移与凹槽五金高光风险）
 python3 scripts/lint_video_prompt.py <镜头表或文本> --mode i2v-continuous
+# 6. 收片后预筛无切镜区间、曝光坍塌与起幅落位裁剪窗口（0.25s 网格对齐）
+python3 scripts/audit_clip_stability.py <原片.mp4或指标.json> --min-duration 6.0 --locked-still
 ```
 
 可用 `--profile`：`keyframe`、`muse-i2v-continuous`、`muse-i2v-still`、`muse-i2v-action`、`muse-t2v`、`grok-r2v`、`omni-ref`、`legacy`（默认，兼容旧 15 段全量台账）。

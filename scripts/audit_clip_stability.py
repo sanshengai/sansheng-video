@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Pre-review stability & trim-window analyzer for generated video clips (I2V / T2V).
+
+Evaluates scene-cut timestamps, sampled luminance trajectory (lums), and frame-to-frame
+mean absolute error (maes) against a required edit duration:
+1. Early mathematical scene-cut rejection (`AUTO_REJECT_CUT`) when no contiguous cut-free
+   sub-window within `[0, cap_s]` satisfies `min_duration_s`.
+2. Exposure collapse / flicker detection (`EXPOSURE_DRIFT`) when luminance drifts beyond
+   `max_lum_drift` inside the candidate window.
+3. Early-settle trim rescue (`EARLY_SETTLE`) when frame 0..settle_s has an initial I2V
+   keyframe settle jump while `[settle_s, cap_s]` remains steady and long enough.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+GRID_STEP = 0.25
+
+
+def snap_up(val: float, step: float = GRID_STEP) -> float:
+    return round(math.ceil((val - 1e-9) / step) * step, 4)
+
+
+def snap_down(val: float, step: float = GRID_STEP) -> float:
+    return round(math.floor((val + 1e-9) / step) * step, 4)
+
+
+def longest_cut_free_window(
+    cuts_s: list[float],
+    *,
+    cap_s: float = 9.0,
+    margin_s: float = 0.25,
+) -> tuple[float, float, float]:
+    """Return (start_s, end_s, duration_s) of the longest cut-free window aligned to 0.25s grid."""
+    if cap_s <= 0:
+        return (0.0, 0.0, 0.0)
+    interior = sorted(c for c in (cuts_s or []) if 0.0 < c < cap_s)
+    boundaries = [0.0, *interior, cap_s]
+    best = (0.0, 0.0, 0.0)
+    for idx in range(len(boundaries) - 1):
+        raw_s = boundaries[idx] + (margin_s if idx > 0 else 0.0)
+        raw_e = boundaries[idx + 1] - (margin_s if idx + 1 < len(boundaries) - 1 else 0.0)
+        s = snap_up(max(0.0, raw_s))
+        e = snap_down(min(cap_s, raw_e))
+        dur = round(max(0.0, e - s), 4)
+        if dur > best[2]:
+            best = (s, e, dur)
+    return best
+
+
+def analyze_clip_metrics(
+    *,
+    lums: list[float],
+    maes: list[float],
+    cuts_s: list[float] | None = None,
+    sample_times_s: list[float] | None = None,
+    min_duration_s: float = 5.0,
+    cap_s: float = 9.0,
+    max_lum_drift: float = 4.0,
+    locked_still: bool = False,
+) -> dict:
+    """Classify clip usability and recommend a 0.25s-aligned trim window."""
+    cuts = sorted(float(c) for c in (cuts_s or []) if float(c) > 0)
+    win_s, win_e, win_dur = longest_cut_free_window(cuts, cap_s=cap_s)
+    if win_dur + 1e-6 < min_duration_s:
+        return {
+            "status": "AUTO_REJECT_CUT",
+            "usable": False,
+            "recommended_start": None,
+            "recommended_end": None,
+            "usable_duration": win_dur,
+            "reason": (
+                f"Longest cut-free window {win_dur:.2f}s ({win_s:.2f}s--{win_e:.2f}s) "
+                f"is shorter than required {min_duration_s:.2f}s (cuts={cuts})."
+            ),
+        }
+
+    if not lums:
+        return {
+            "status": "PASS_UNMEASURED",
+            "usable": True,
+            "recommended_start": win_s,
+            "recommended_end": win_e,
+            "usable_duration": win_dur,
+            "reason": "Cut check passed; no luminance samples provided.",
+        }
+
+    n = len(lums)
+    if sample_times_s and len(sample_times_s) == n:
+        times = [float(t) for t in sample_times_s]
+    else:
+        span = max(cap_s, 10.0)
+        times = [round(i * span / max(1, n - 1), 3) for i in range(n)]
+
+    def _window_drift(t_start: float, t_end: float) -> tuple[float, float]:
+        sub_lums = [lums[i] for i, t in enumerate(times) if t_start - 0.05 <= t <= t_end + 0.05]
+        sub_maes = [maes[i] for i, t in enumerate(times) if i < len(maes) and t_start - 0.05 <= t <= t_end + 0.05]
+        if len(sub_lums) < 2:
+            return 0.0, 0.0
+        lum_range = max(sub_lums) - min(sub_lums)
+        mae_spread = max(sub_maes[1:], default=0.0) - min(sub_maes[1:], default=0.0) if len(sub_maes) > 2 else 0.0
+        return round(lum_range, 3), round(mae_spread, 3)
+
+    full_drift, _ = _window_drift(win_s, win_e)
+    if full_drift <= max_lum_drift:
+        # Check if frame 0 had a minor initial keyframe settle jump on a locked still
+        if locked_still and len(maes) >= 3 and maes[1] >= 1.5:
+            tail_maes = maes[1:]
+            if max(tail_maes) - min(tail_maes) <= 0.8:
+                settle_start = max(win_s, snap_up(max(1.5, times[1] if len(times) > 1 else 1.5)))
+                if win_e - settle_start + 1e-6 >= min_duration_s:
+                    return {
+                        "status": "EARLY_SETTLE_RESCUE",
+                        "usable": True,
+                        "recommended_start": settle_start,
+                        "recommended_end": win_e,
+                        "usable_duration": round(win_e - settle_start, 4),
+                        "reason": (
+                            f"Initial keyframe settle at 0--{settle_start:.2f}s (mae={maes[1]:.2f}); "
+                            f"locked rock-steady across {settle_start:.2f}--{win_e:.2f}s."
+                        ),
+                    }
+        return {
+            "status": "PASS",
+            "usable": True,
+            "recommended_start": win_s,
+            "recommended_end": win_e,
+            "usable_duration": win_dur,
+            "reason": f"Luminance drift {full_drift:.2f} <= {max_lum_drift:.2f} across {win_s:.2f}--{win_e:.2f}s.",
+        }
+
+    # Try rescuing by trimming initial settle (e.g. 1.5s) or tail dip (e.g. 8.0s)
+    candidates = [
+        (max(win_s, 1.5), win_e, "EARLY_SETTLE_RESCUE"),
+        (max(win_s, 3.0), win_e, "EARLY_SETTLE_RESCUE"),
+        (win_s, min(win_e, 8.0), "TAIL_TRIM_RESCUE"),
+        (max(win_s, 1.5), min(win_e, 8.0), "WINDOW_TRIM_RESCUE"),
+    ]
+    for cand_s, cand_e, tag in candidates:
+        cand_s = snap_up(cand_s)
+        cand_e = snap_down(cand_e)
+        dur = round(cand_e - cand_s, 4)
+        if dur + 1e-6 < min_duration_s:
+            continue
+        drift, _ = _window_drift(cand_s, cand_e)
+        if drift <= max_lum_drift:
+            return {
+                "status": tag,
+                "usable": True,
+                "recommended_start": cand_s,
+                "recommended_end": cand_e,
+                "usable_duration": dur,
+                "reason": (
+                    f"Full-clip drift was {full_drift:.2f}, but sub-window "
+                    f"{cand_s:.2f}--{cand_e:.2f}s ({dur:.2f}s) holds drift {drift:.2f} <= {max_lum_drift:.2f}."
+                ),
+            }
+
+    return {
+        "status": "EXPOSURE_DRIFT",
+        "usable": False,
+        "recommended_start": None,
+        "recommended_end": None,
+        "usable_duration": 0.0,
+        "reason": f"Luminance drift {full_drift:.2f} exceeds {max_lum_drift:.2f} with no steady sub-window >= {min_duration_s:.2f}s.",
+    }
+
+
+def sample_video_metrics(video_path: Path, sample_times_s: list[float] | None = None) -> tuple[list[float], list[float], list[float]]:
+    """Sample grayscale luminance mean and MAE vs first sample using ffmpeg + Pillow/numpy."""
+    from PIL import Image
+    import numpy as np
+
+    times = sample_times_s or [0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0]
+    lums: list[float] = []
+    maes: list[float] = []
+    ref_arr = None
+    actual_times: list[float] = []
+    for t in times:
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", str(video_path),
+                "-frames:v", "1", "-vf", "scale=320:-1", "-f", "image2pipe", "-vcodec", "png", "-",
+            ],
+            capture_output=True,
+            timeout=20,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            continue
+        import io
+        im = Image.open(io.BytesIO(proc.stdout)).convert("RGB")
+        arr = np.asarray(im, dtype=np.float32)
+        lum = float((0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]).mean())
+        if ref_arr is None:
+            ref_arr = arr
+            mae = 0.0
+        else:
+            mae = float(np.abs(arr - ref_arr).mean())
+        lums.append(round(lum, 2))
+        maes.append(round(mae, 2))
+        actual_times.append(t)
+    return lums, maes, actual_times
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Audit generated clip stability and recommend 0.25s-aligned trim windows.")
+    ap.add_argument("input", type=Path, help="Video file (.mp4) or JSON metrics file ({lums, maes, cuts_s})")
+    ap.add_argument("--min-duration", type=float, default=5.0, help="Required usable duration in seconds.")
+    ap.add_argument("--cap", type=float, default=9.0, help="Hard end-time cap in seconds (default 9.0 for 10s I2V).")
+    ap.add_argument("--max-lum-drift", type=float, default=4.0, help="Max allowed luminance range within usable window.")
+    ap.add_argument("--locked-still", action="store_true", help="Enable strict initial-settle trim rescue for locked stills.")
+    ap.add_argument("--json", action="store_true", dest="as_json")
+    args = ap.parse_args(argv)
+
+    if not args.input.is_file():
+        print(f"Input not found: {args.input}", file=sys.stderr)
+        return 2
+
+    if args.input.suffix.lower() == ".json":
+        data = json.loads(args.input.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            print("Metrics JSON must be an object.", file=sys.stderr)
+            return 2
+        lums = [float(x) for x in (data.get("lums") or [])]
+        maes = [float(x) for x in (data.get("maes") or [])]
+        cuts = [float(x) for x in (data.get("cuts_s") or data.get("scene_changes_seconds") or [])]
+        times = data.get("sample_times_s")
+    else:
+        lums, maes, times = sample_video_metrics(args.input)
+        cuts = []
+
+    res = analyze_clip_metrics(
+        lums=lums,
+        maes=maes,
+        cuts_s=cuts,
+        sample_times_s=times,
+        min_duration_s=args.min_duration,
+        cap_s=args.cap,
+        max_lum_drift=args.max_lum_drift,
+        locked_still=args.locked_still,
+    )
+    res["lums"] = lums
+    res["maes"] = maes
+    if args.as_json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(f"[{res['status']}] usable={res['usable']} window={res['recommended_start']}..{res['recommended_end']}s ({res['usable_duration']}s) -- {res['reason']}")
+    return 0 if res["usable"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

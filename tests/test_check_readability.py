@@ -169,6 +169,53 @@ class CheckReadabilityTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertGreater(json.loads(proc.stdout)['count'], 0)
 
+    def test_script_alignment_spans_refs_card_overflow_and_safe_area(self):
+        bad_tl = {
+            'canvas': [1080, 1920],
+            'safe_area': {'x_min': 60, 'x_max': 980, 'y_max': 1680},
+            'shots': [{'id': 's1', 'start': 0, 'end': 8}],
+            'events': [
+                {'id': 'e1', 'start': 0, 'end': 4, 'caption': 'The fleet sailed south at dawn.', 'spans': ['sail']},
+            ],
+            'teaching_points': [
+                {'id': 'tp1', 'sentence_ref': 'e999', 'explain_zh': '字' * 62},
+            ],
+        }
+        res = cr.run(bad_tl, audience='learners')
+        k = kinds(res)
+        self.assertIn('高亮子串', k)
+        self.assertIn('句引用', k)
+        self.assertIn('卡片溢出', k)
+        self.assertIn('安全区', k)
+
+        clean_tl = {
+            'canvas': [1080, 1920],
+            'safe_area': {'x_min': 120, 'x_max': 940, 'y_max': 1600},
+            'shots': [{'id': 's1', 'start': 0, 'end': 8}],
+            'events': [
+                {'id': 'e1', 'start': 0, 'end': 5, 'caption': 'The fleet sailed south at dawn.', 'spans': ['sailed']},
+            ],
+            'teaching_points': [
+                {'id': 'tp1', 'sentence_ref': 'e1', 'explain_zh': 'sailed 表示起航南下，在句中作谓语。'},
+            ],
+        }
+        res_ok = cr.run(clean_tl, audience='learners')
+        self.assertEqual(res_ok['notices'], [])
+
+        # CLI --strict-alignment blocks bad_tl (rc=1) and passes clean_tl (rc=0)
+        with tempfile.TemporaryDirectory() as d:
+            p_bad = Path(d) / 'bad_align.json'
+            p_bad.write_text(json.dumps(bad_tl, ensure_ascii=False), encoding='utf-8')
+            r_bad = subprocess.run([sys.executable, str(CLI), str(p_bad), '--strict-alignment', '--json'],
+                                   capture_output=True, text=True)
+            self.assertEqual(r_bad.returncode, 1)
+            p_ok = Path(d) / 'ok_align.json'
+            p_ok.write_text(json.dumps(clean_tl, ensure_ascii=False), encoding='utf-8')
+            r_ok = subprocess.run([sys.executable, str(CLI), str(p_ok), '--strict-alignment', '--json'],
+                                  capture_output=True, text=True)
+            self.assertEqual(r_ok.returncode, 0)
+
+
 
 if __name__ == '__main__':
     unittest.main()

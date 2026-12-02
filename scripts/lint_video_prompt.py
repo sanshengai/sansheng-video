@@ -149,8 +149,35 @@ LOCKED_STILL_DRIFT_RE = re.compile(
     r"light\s+breath(?:es|ing)|breathing\s+light|"
     r"sunbeams?|shafts?\s+of\s+(?:sun)?light|"
     r"shadows?\s+(?:shift(?:s|ing)?|lengthen(?:s|ing)?|creep(?:s|ing)?|sweep(?:s|ing)?)|"
-    r"(?:sunset|sunrise)\s+(?:glow|deepen(?:s|ing)?|fade(?:s|ing)?|shift(?:s|ing)?|brighten(?:s|ing)?)|"
-    r"flickering\s+lanterns?"
+        "(?:sunset|sunrise)\\s+(?:glow|deepen(?:s|ing)?|fade(?:s|ing)?|shift(?:s|ing)?|brighten(?:s|ing)?)|"
+        "flickering\\s+lanterns?"
+        r")\b",
+    re.I,
+)
+# Overhead / locked still-life keyframe geometry & specular hazards that induce tail exposure collapse
+# or hardware morphing when animated in I2V (empirically validated on overhead flat-lay vaults).
+LOCKED_STILL_CAVITY_HARDWARE_RE = re.compile(
+    r"\b(?:"
+    r"inkstones?|"
+    r"recessed\s+(?:tray|cavity|cavities|well|basin)s?|"
+    r"carved\s+trays?|wooden\s+trays?|serving\s+trays?|"
+    r"(?:ceramic|porcelain|bronze|stone|wooden)?\s*(?:bowls?|dishes)|"
+    r"open\s+(?:wooden\s+|lacquer\s+)?box(?:es)?|"
+    r"metal\s+chains?|iron\s+chains?|bronze\s+chains?|"
+    r"hinged\s+(?:clasps?|lids?|boxes)|hinges\b|clasps\b|buckles\b|padlocks?\b|"
+    r"calipers?\b|dividers?\b|wrenches?\b|gears?\b|"
+    r"shiny\s+glare|specular\s+(?:glare|highlights?)|glossy\s+(?:glare|reflections?)"
+    r")\b",
+    re.I,
+)
+# High-risk single-image I2V camera sweeps & morph-prone handheld props
+I2V_ORBIT_OR_MORPH_PROP_RE = re.compile(
+    r"\b(?:"
+    r"360(?:-degree|\s+degree)?\s+orbit|orbit(?:s|ing)?\s+(?:360\s+)?around|"
+    r"whip[\s-]+pan(?:s|ning)?|"
+    r"(?:open|opens|opening|unfold|unfolds|unfolding|close|closes|closing)\s+(?:a\s+|the\s+|his\s+|her\s+)?folding\s+fan|"
+    r"swinging\s+tassels?|"
+    r"unroll(?:s|ing)?\s+(?:a\s+|the\s+|an\s+)?(?:bamboo\s+slip|scroll)\s+with\s+(?:visible|legible)"
     r")\b",
     re.I,
 )
@@ -447,6 +474,7 @@ def lint_shot_prompt(
             })
 
     # 9. Locked still-life drift triggers (water ripples, sunbeams, light breathing, sunset shifts)
+    #    and overhead cavity/hardware/specular glare triggers that induce tail exposure collapse.
     if shot.get("architectural_lock") or shot.get("locked_still"):
         drift_scope = " ".join(p for p in (action, ambient, raw_prompt) if p) or combined
         drift_clean = strip_negated_clauses(drift_scope)
@@ -458,6 +486,32 @@ def lint_shot_prompt(
                 "message": (
                     f"Locked still-life shot contains drift-inducing cue '{m.group(0)}' "
                     "(can trigger water overflow, moving sunbeams, or exposure shifts); use minimal airborne dust instead."
+                ),
+            })
+        cav_scope = " ".join(p for p in (start, action, ambient, raw_prompt) if p) or combined
+        cav_clean = strip_negated_clauses(cav_scope)
+        mc = LOCKED_STILL_CAVITY_HARDWARE_RE.search(cav_clean)
+        if mc:
+            findings.append({
+                "code": "locked_still_cavity_hardware_risk",
+                "severity": "error",
+                "message": (
+                    f"Locked still-life prompt includes cavity/hardware/glare item '{mc.group(0)}' "
+                    "(induces I2V tail luminance collapse or fine-linkage morphing); use thin flat solid matte objects instead."
+                ),
+            })
+
+    # 9b. Single-image I2V high-risk 360-orbit / whip-pan / morph-prone handheld props
+    if mode in ("i2v-still", "i2v-action", "i2v-continuous"):
+        i2v_scope = strip_negated_clauses(" ".join(p for p in (camera, action, raw_prompt) if p) or combined)
+        mo = I2V_ORBIT_OR_MORPH_PROP_RE.search(i2v_scope)
+        if mo:
+            findings.append({
+                "code": "i2v_orbit_or_morph_prop",
+                "severity": "warning",
+                "message": (
+                    f"Single-image I2V prompt uses high-morph cue '{mo.group(0)}'; "
+                    "prefer steady dolly/track/pan and static or rigid props to prevent background/hand warping."
                 ),
             })
 

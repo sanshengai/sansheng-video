@@ -271,4 +271,52 @@ def test_omni_ref_remake_gates_and_mutations():
         assert "source_brand_leak" not in {x["code"] for x in lvp.lint_shot_prompt(leaked, mode="omni-ref")}
 
 
+def test_locked_still_cavity_hardware_and_i2v_orbit_morph_checks():
+    # Pure-flat matte overhead prompt with negated cavity/hardware list MUST pass with 0 issues
+    pure_flat = {
+        "id": "DV01",
+        "locked_still": True,
+        "raw_prompt": (
+            "Strict 90-degree flat vertical overhead top-down photograph on dark charcoal matte slate, "
+            "dim shadowless vault key light, subtle 35mm film grain. "
+            "Four small flat solid dark matte objects centered with wide margin: a flat nephrite jade bi disc, "
+            "a flat plain dark wood strip without writing, a patinated dull-bronze solid disc, and a smooth matte dark pebble. "
+            "Zero trays/inkstones/bowls/dishes, zero chains/buckles/clasps/hinges/calipers, zero shiny glare."
+        ),
+    }
+    assert lvp.lint_keyframe_prompt(pure_flat) == []
+
+    # Positive cavity / chain / caliper / glare in locked_still MUST fail
+    bad_cavity = {
+        "id": "DV02",
+        "locked_still": True,
+        "raw_prompt": (
+            "Overhead top-down dark slate flat-lay in dim side light: a carved inkstone with recessed well, "
+            "bronze calipers, and hinged clasps with specular highlights."
+        ),
+    }
+    codes = {x["code"] for x in lvp.lint_keyframe_prompt(bad_cavity)}
+    assert "locked_still_cavity_hardware_risk" in codes
+
+    # Single-image I2V orbit / whip pan / folding fan opening warns, while negated whip pan passes
+    risky_i2v = clean_still()
+    risky_i2v["camera"] = "Camera orbits around the scholar in a dramatic 360-degree orbit."
+    risky_i2v["action"] = "0-4s: scholar opens a folding fan briskly."
+    warn_codes = {x["code"] for x in lvp.lint_shot_prompt(risky_i2v, mode="i2v-continuous")}
+    assert "i2v_orbit_or_morph_prop" in warn_codes
+
+    safe_no_whip = clean_still()
+    safe_no_whip["camera"] = "Slow steady dolly-in; no whip pan, no orbit around subject."
+    safe_no_whip["start"] = "Medium 35mm shot; keep scene and lighting consistent."
+    assert "i2v_orbit_or_morph_prop" not in {x["code"] for x in lvp.lint_shot_prompt(safe_no_whip, mode="i2v-continuous")}
+
+    # Mutation proof: disabling regexes stops catching the defects
+    never = re.compile(r"(?!x)x")
+    with mock.patch.object(lvp, "LOCKED_STILL_CAVITY_HARDWARE_RE", never):
+        assert "locked_still_cavity_hardware_risk" not in {x["code"] for x in lvp.lint_keyframe_prompt(bad_cavity)}
+    with mock.patch.object(lvp, "I2V_ORBIT_OR_MORPH_PROP_RE", never):
+        assert "i2v_orbit_or_morph_prop" not in {x["code"] for x in lvp.lint_shot_prompt(risky_i2v, mode="i2v-continuous")}
+
+
+
 

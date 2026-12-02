@@ -25,6 +25,9 @@ HOLD_PAD_SECONDS = 1.5       # 文字出现后找到它、开始读的反应时�
 FONT_BASE_SHORT_SIDE = 1080                         # 字号按短边 1080 换算
 FONT_MIN_PX = {'hook': 84, 'term': 48, 'cta': 48, None: 32}
 FONT_TEXTURE_PX = 24                                # <24 只算纹理
+PORTRAIT_SAFE_X = (120, 940)                        # 9:16 竖版全面屏左右防裁切 + 右侧互动栏安全区（基于 1080 宽）
+PORTRAIT_SAFE_Y_MAX = 1600                          # 9:16 竖版底部账号/文案遮挡上限（基于 1920 高）
+CARD_EXPLAIN_MAX_CHARS = 56                         # 竖版知识/释义卡片单条说明建议字数上限（防折行溢出）
 LEARNER_WORDS = ('学生', '少儿', '儿童', '小学', '初中', 'learners')
 EPS = 1e-9
 
@@ -214,12 +217,91 @@ def pick_audience(arg, brief_text):
     return 'adult', '未给 --audience 与 --brief，默认成人'
 
 
+def _span_matches_host(token: str, host_text: str) -> bool:
+    """Latin/ASCII spans require whole-word match (catching lemma 'sail' vs 'sailed'); CJK uses exact substring."""
+    if re.fullmatch(r"[A-Za-z0-9]+(?:['\- ][A-Za-z0-9]+)*", token):
+        return bool(re.search(rf"\b{re.escape(token)}\b", host_text))
+    return token in host_text
+
+
+def check_script_alignment(timeline):
+    """检查双语/教学字幕与知识卡对齐：高亮词 spans 原文子串、句引用完整性、竖版安全区与卡片溢出。"""
+    if not isinstance(timeline, dict):
+        return []
+    out = []
+    events = timeline.get('events') or []
+    if not isinstance(events, list):
+        raise TypeError('events must be a list')
+    event_ids = set()
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        eid = str(ev.get('id', '?'))
+        event_ids.add(eid)
+        at = _num(ev.get('start'))
+        host_text = ev.get('text') if isinstance(ev.get('text'), str) else ev.get('caption')
+        spans = ev.get('spans') or ev.get('highlights')
+        if spans is not None:
+            if not isinstance(spans, list):
+                raise TypeError('spans must be a list')
+            for sp in spans:
+                token = sp.get('text') if isinstance(sp, dict) else sp
+                if isinstance(token, str) and token.strip() and isinstance(host_text, str):
+                    if not _span_matches_host(token.strip(), host_text):
+                        out.append(_notice(
+                            at, eid, '高亮子串',
+                            f'高亮词「{token}」不是本句原文「{host_text}」的精确子串（常见于词形变形未对齐），渲染将漏高亮或错位。',
+                        ))
+
+    notes = timeline.get('notes') or timeline.get('teaching_points') or []
+    if not isinstance(notes, list):
+        raise TypeError('notes/teaching_points must be a list')
+    for idx, note in enumerate(notes, 1):
+        if not isinstance(note, dict):
+            continue
+        nid = str(note.get('id') or f'note{idx}')
+        at = _num(note.get('start'))
+        ref = note.get('sentence_ref') or note.get('event_ref')
+        if isinstance(ref, str) and ref.strip() and event_ids and ref not in event_ids:
+            out.append(_notice(
+                at, nid, '句引用',
+                f'知识卡引用的句子 ID「{ref}」在 events 中不存在，会导致回看定位或时间轴失配。',
+            ))
+        explain = note.get('explain_zh') or note.get('explain')
+        if isinstance(explain, str) and explain.strip():
+            n_chars = count_chars(explain)
+            limit = int(note.get('max_explain_chars') or CARD_EXPLAIN_MAX_CHARS)
+            if n_chars > limit:
+                out.append(_notice(
+                    at, nid, '卡片溢出',
+                    f'卡片释义共 {n_chars} 字，超过竖版单卡建议上限 {limit} 字，易发生底边裁切或压线。',
+                ))
+
+    canvas = timeline.get('canvas')
+    if (isinstance(canvas, (list, tuple)) and len(canvas) == 2
+            and all(_num(x) and x > 0 for x in canvas) and canvas[0] < canvas[1]):
+        w_scale = canvas[0] / 1080.0
+        h_scale = canvas[1] / 1920.0
+        min_x = PORTRAIT_SAFE_X[0] * w_scale
+        max_x = PORTRAIT_SAFE_X[1] * w_scale
+        max_y = PORTRAIT_SAFE_Y_MAX * h_scale
+        safe_box = timeline.get('safe_area')
+        if isinstance(safe_box, dict):
+            x0, x1, y1 = _num(safe_box.get('x_min')), _num(safe_box.get('x_max')), _num(safe_box.get('y_max'))
+            if (x0 is not None and x0 < min_x - EPS) or (x1 is not None and x1 > max_x + EPS) or (y1 is not None and y1 > max_y + EPS):
+                out.append(_notice(
+                    None, 'safe_area', '安全区',
+                    f'竖版安全区声明超出 20:9 全面屏与平台控件安全带（建议 x {min_x:.0f}--{max_x:.0f}, y <= {max_y:.0f}）。',
+                ))
+    return out
+
+
 def run(timeline, brief_text=None, audience=None, limits=None, film=None):
     aud, src = pick_audience(audience, brief_text)
     events = timeline.get('events') if isinstance(timeline, dict) else None
     shots = timeline.get('shots') if isinstance(timeline, dict) else None
     canvas = timeline.get('canvas') if isinstance(timeline, dict) else None
-    notices = check_captions(events, aud, limits) + check_reads(shots, canvas)
+    notices = check_captions(events, aud, limits) + check_reads(shots, canvas) + check_script_alignment(timeline)
     if brief_text is not None:
         notices += check_terms(parse_terms(section(brief_text, '术语'), film), events, shots)
     notices.sort(key=lambda n: (n['at'] is None, n['at'] or 0))
@@ -233,6 +315,8 @@ def main(argv=None):
     ap.add_argument('--audience', choices=('adult', 'learners'))
     ap.add_argument('--profile-dir')
     ap.add_argument('--film', type=int, help='系列制作单里只核对第 N 条的术语')
+    ap.add_argument('--strict-alignment', action='store_true',
+                    help='若命中高亮子串、句引用或卡片溢出对齐问题则返回退出码 1（用于批产前置闸门）')
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args(argv)
     try:
@@ -269,6 +353,8 @@ def main(argv=None):
             at = '--' if n['at'] is None else f"{n['at']:.2f}s"
             print(f"[{at}] {n['target']} {n['kind']}：{n['message']}")
         print(f"共 {res['count']} 条提示（提示级，不拦截）。")
+    if a.strict_alignment and any(n['kind'] in ('高亮子串', '句引用', '卡片溢出', '安全区') for n in res['notices']):
+        return 1
     return 0
 
 
