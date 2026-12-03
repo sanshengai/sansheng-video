@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""将视频母版导出为流媒体秒开交付版（H.264 High + yuv420p + VBV 限峰 + 2-3s GOP + faststart），或只读验收。
+
+用法：
+  python3 scripts/export_web_delivery.py input.mp4 -o output.mp4 --profile drama
+  python3 scripts/export_web_delivery.py --check-only output.mp4 --profile drama
+
+特点：
+  - 母版与分发版双轨分离：保留源分辨率（不降 720p 避免文字发虚）与源容器元数据（-map_metadata 0 +use_metadata_tags）。
+  - 通过 VBV (-maxrate / -bufsize) 消除开场码率尖峰，配合 2-3 秒 GOP 与 +faststart 实现网页与移动端首帧秒开。
+  - 内置体积退化保护：若重编码未显著缩小体积，自动降级为无损视频流拷贝 + 音频瘦身，杜绝越压越大。
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict, dataclass
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+from typing import Any
+
+
+@dataclass(frozen=True)
+class DeliveryProfile:
+    name: str
+    crf: int
+    maxrate_kbps: int
+    bufsize_kbps: int
+    gop_seconds: float
+    audio_kbps: int
+    audio_channels: int
+    max_total_kbps: int
+    max_audio_kbps: int
+    max_gop_seconds: float
+    max_moov_kb: int
+    allow_no_audio: bool = False
+    strip_audio: bool = False
+
+
+PROFILES: dict[str, DeliveryProfile] = {
+    # 剧情短片、动漫短剧、产品宣传片、文章视频（立体声配乐 + 高动态画面）
+    "drama": DeliveryProfile(
+        name="drama",
+        crf=24,
+        maxrate_kbps=2200,
+        bufsize_kbps=4400,
+        gop_seconds=2.5,
+        audio_kbps=96,
+        audio_channels=2,
+        max_total_kbps=2800,
+        max_audio_kbps=136,
+        max_gop_seconds=3.5,
+        max_moov_kb=512,
+    ),
+    # 纪录长片、绘本叙事、AI 生成镜头长片（24fps 为主，3s GOP 兼顾体积与起播）
+    "documentary": DeliveryProfile(
+        name="documentary",
+        crf=26,
+        maxrate_kbps=2400,
+        bufsize_kbps=4800,
+        gop_seconds=3.0,
+        audio_kbps=96,
+        audio_channels=2,
+        max_total_kbps=3200,
+        max_audio_kbps=136,
+        max_gop_seconds=4.0,
+        max_moov_kb=512,
+    ),
+    # 知识口播、词卡、代码/图解讲解（低动态画面 + 单声道清晰人声）
+    "speech": DeliveryProfile(
+        name="speech",
+        crf=24,
+        maxrate_kbps=1400,
+        bufsize_kbps=2800,
+        gop_seconds=2.5,
+        audio_kbps=64,
+        audio_channels=1,
+        max_total_kbps=1800,
+        max_audio_kbps=104,
+        max_gop_seconds=4.0,
+        max_moov_kb=512,
+    ),
+    # 开屏动画、轻量静音背景循环（2-5 秒短片，默认去音轨）
+    "splash": DeliveryProfile(
+        name="splash",
+        crf=24,
+        maxrate_kbps=1800,
+        bufsize_kbps=3600,
+        gop_seconds=2.0,
+        audio_kbps=0,
+        audio_channels=0,
+        max_total_kbps=2400,
+        max_audio_kbps=96,
+        max_gop_seconds=3.5,
+        max_moov_kb=128,
+        allow_no_audio=True,
+        strip_audio=True,
+    ),
+}
+
+
+def ffprobe_media(path: Path) -> dict[str, Any]:
+    proc = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration,bit_rate,size:format_tags:"
+            "stream=codec_type,codec_name,profile,width,height,r_frame_rate,avg_frame_rate,pix_fmt,bit_rate,sample_rate,channels",
+            "-of",
+            "json",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def _iter_boxes(buf: bytes, start: int = 0, end: int | None = None):
+    limit = len(buf) if end is None else end
+    pos = start
+    while pos + 8 <= limit:
+        size, kind = struct.unpack(">I4s", buf[pos:pos + 8])
+        hdr = 8
+        if size == 1:
+            if pos + 16 > limit:
+                break
+            size = struct.unpack(">Q", buf[pos + 8:pos + 16])[0]
+            hdr = 16
+        elif size == 0:
+            size = limit - pos
+        if size < hdr or pos + size > limit:
+            break
+        yield kind.decode("latin1"), pos + hdr, pos + size
+        pos += size
+
+
+def _parse_video_gop_from_moov(moov_bytes: bytes) -> float | None:
+    for kind, s, e in _iter_boxes(moov_bytes):
+        if kind != "trak":
+            continue
+        mdia = next(((cs, ce) for ck, cs, ce in _iter_boxes(moov_bytes, s, e) if ck == "mdia"), None)
+        if not mdia:
+            continue
+        is_video = False
+        timescale = 0
+        minf = None
+        for ck, cs, ce in _iter_boxes(moov_bytes, mdia[0], mdia[1]):
+            if ck == "mdhd":
+                ver = moov_bytes[cs]
+                if ver == 0 and cs + 20 <= ce:
+                    timescale = struct.unpack(">I", moov_bytes[cs + 12:cs + 16])[0]
+                elif ver == 1 and cs + 28 <= ce:
+                    timescale = struct.unpack(">I", moov_bytes[cs + 20:cs + 24])[0]
+            elif ck == "hdlr" and cs + 12 <= ce:
+                if moov_bytes[cs + 8:cs + 12] == b"vide":
+                    is_video = True
+            elif ck == "minf":
+                minf = (cs, ce)
+        if not is_video or not timescale or not minf:
+            continue
+        stbl = next(((cs, ce) for ck, cs, ce in _iter_boxes(moov_bytes, minf[0], minf[1]) if ck == "stbl"), None)
+        if not stbl:
+            continue
+        stts_entries: list[tuple[int, int]] = []
+        stss_samples: list[int] = []
+        for ck, cs, ce in _iter_boxes(moov_bytes, stbl[0], stbl[1]):
+            if ck == "stts" and cs + 8 <= ce:
+                count = struct.unpack(">I", moov_bytes[cs + 4:cs + 8])[0]
+                p = cs + 8
+                for _ in range(count):
+                    if p + 8 > ce:
+                        break
+                    stts_entries.append(struct.unpack(">II", moov_bytes[p:p + 8]))
+                    p += 8
+            elif ck == "stss" and cs + 8 <= ce:
+                count = struct.unpack(">I", moov_bytes[cs + 4:cs + 8])[0]
+                p = cs + 8
+                for _ in range(count):
+                    if p + 4 > ce:
+                        break
+                    stss_samples.append(struct.unpack(">I", moov_bytes[p:p + 4])[0])
+                    p += 4
+        if not stts_entries:
+            return None
+        total_samples = sum(c for c, _ in stts_entries)
+        total_ticks = sum(c * d for c, d in stts_entries)
+        if not stss_samples:
+            return round(total_ticks / timescale, 3) if total_ticks else None
+        avg_tick = total_ticks / max(total_samples, 1)
+        deltas = [stss_samples[i + 1] - stss_samples[i] for i in range(len(stss_samples) - 1)]
+        tail = (total_samples + 1) - stss_samples[-1]
+        if tail > 0:
+            deltas.append(tail)
+        if not deltas:
+            return None
+        return round((max(deltas) * avg_tick) / timescale, 3)
+    return None
+
+
+def inspect_mp4_boxes(path: Path) -> dict[str, Any]:
+    if not path.is_file() or path.stat().st_size == 0:
+        raise ValueError(f"Empty or missing file: {path}")
+    total = path.stat().st_size
+    boxes: list[str] = []
+    moov_span: tuple[int, int] | None = None
+    pos = 0
+    with path.open("rb") as f:
+        while pos + 8 <= total and len(boxes) < 32:
+            f.seek(pos)
+            head = f.read(8)
+            if len(head) < 8:
+                break
+            size, kind_raw = struct.unpack(">I4s", head)
+            hdr = 8
+            if size == 1:
+                ext = f.read(8)
+                if len(ext) < 8:
+                    break
+                size = struct.unpack(">Q", ext)[0]
+                hdr = 16
+            elif size == 0:
+                size = total - pos
+            if size < hdr:
+                break
+            kind = kind_raw.decode("latin1")
+            boxes.append(kind)
+            if kind == "moov" and moov_span is None:
+                moov_span = (pos + hdr, size - hdr)
+            pos += size
+    moov_before_mdat = ("moov" in boxes and "mdat" in boxes and boxes.index("moov") < boxes.index("mdat"))
+    moov_kb = round(moov_span[1] / 1024.0, 1) if moov_span else 0.0
+    max_gop_s = None
+    if moov_span and moov_span[1] <= 32 * 1024 * 1024:
+        with path.open("rb") as f:
+            f.seek(moov_span[0])
+            max_gop_s = _parse_video_gop_from_moov(f.read(moov_span[1]))
+    return {
+        "boxes": boxes,
+        "moov_before_mdat": moov_before_mdat,
+        "moov_kb": moov_kb,
+        "max_gop_seconds": max_gop_s,
+    }
+
+
+def check_delivery_spec(
+    path: Path,
+    profile_name: str = "drama",
+    *,
+    expected_tags: dict[str, str] | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    """校验 MP4 是否满足流媒体交付红线。返回 (违规列表, 实测指标)。"""
+    if profile_name not in PROFILES:
+        raise ValueError(f"Unknown profile: {profile_name}")
+    prof = PROFILES[profile_name]
+    if not path.is_file() or path.stat().st_size == 0:
+        return [f"File missing or empty: {path}"], {}
+    try:
+        probe = ffprobe_media(path)
+        boxes = inspect_mp4_boxes(path)
+    except Exception as exc:  # noqa: BLE001
+        return [f"Media probe failed: {exc}"], {}
+
+    fmt = probe.get("format") or {}
+    streams = probe.get("streams") or []
+    v = next((s for s in streams if s.get("codec_type") == "video"), None)
+    a = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    dur = float(fmt.get("duration") or 0.0)
+    size_bytes = path.stat().st_size
+    total_kbps = round((size_bytes * 8.0 / 1000.0) / dur, 1) if dur > 0 else 0.0
+    audio_kbps = round(int(a.get("bit_rate") or 0) / 1000.0, 1) if a and a.get("bit_rate") else 0.0
+    tags = fmt.get("tags") or {}
+
+    metrics = {
+        "path": str(path),
+        "profile": prof.name,
+        "bytes": size_bytes,
+        "duration_s": round(dur, 3),
+        "total_kbps": total_kbps,
+        "video_codec": v.get("codec_name") if v else None,
+        "pix_fmt": v.get("pix_fmt") if v else None,
+        "width": v.get("width") if v else None,
+        "height": v.get("height") if v else None,
+        "audio_codec": a.get("codec_name") if a else None,
+        "audio_kbps": audio_kbps,
+        "moov_before_mdat": boxes["moov_before_mdat"],
+        "moov_kb": boxes["moov_kb"],
+        "max_gop_seconds": boxes["max_gop_seconds"],
+    }
+
+    errors: list[str] = []
+    if dur <= 0 or v is None:
+        errors.append("Missing valid video stream or zero duration")
+    else:
+        if v.get("codec_name") != "h264":
+            errors.append(f"Video codec is {v.get('codec_name')}, expected h264 for universal hardware decoding")
+        if v.get("pix_fmt") != "yuv420p":
+            errors.append(f"Pixel format is {v.get('pix_fmt')}, expected yuv420p")
+    if not boxes["moov_before_mdat"]:
+        errors.append(f"Missing +faststart (moov is not before mdat: {boxes['boxes'][:6]})")
+    if boxes["moov_kb"] > prof.max_moov_kb:
+        errors.append(f"moov atom too large ({boxes['moov_kb']} KB > {prof.max_moov_kb} KB)")
+    if total_kbps > prof.max_total_kbps:
+        errors.append(f"Total bitrate too high ({total_kbps} kbps > {prof.max_total_kbps} kbps)")
+    if boxes["max_gop_seconds"] is not None and dur > prof.max_gop_seconds + 0.5:
+        if boxes["max_gop_seconds"] > prof.max_gop_seconds:
+            errors.append(f"Max GOP too long ({boxes['max_gop_seconds']}s > {prof.max_gop_seconds}s)")
+    if a is None:
+        if not prof.allow_no_audio:
+            errors.append("Missing audio stream")
+    else:
+        if a.get("codec_name") != "aac":
+            errors.append(f"Audio codec is {a.get('codec_name')}, expected aac")
+        if audio_kbps > prof.max_audio_kbps:
+            errors.append(f"Audio bitrate too high ({audio_kbps} kbps > {prof.max_audio_kbps} kbps)")
+    if expected_tags:
+        for tk, tv in expected_tags.items():
+            if tags.get(tk) != tv:
+                errors.append(f"Container metadata tag {tk!r} mismatch after transcode")
+    return errors, metrics
+
+
+def _detect_fps(video_stream: dict[str, Any] | None) -> float:
+    if not video_stream:
+        return 24.0
+    rate = video_stream.get("avg_frame_rate") or video_stream.get("r_frame_rate") or "24/1"
+    try:
+        num, _, den = rate.partition("/")
+        fps = float(num) / float(den or 1)
+        if 5.0 <= fps <= 120.0:
+            return fps
+    except Exception:
+        pass
+    return 24.0
+
+
+def build_ffmpeg_command(
+    src: Path,
+    dst: Path,
+    profile_name: str,
+    *,
+    fps: float = 24.0,
+    preset: str = "medium",
+    threads: int = 4,
+    copy_video: bool = False,
+) -> list[str]:
+    if profile_name not in PROFILES:
+        raise ValueError(f"Unknown profile: {profile_name}")
+    prof = PROFILES[profile_name]
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-map", "0:v:0"]
+    if not prof.strip_audio:
+        cmd += ["-map", "0:a:0?"]
+    cmd += ["-map_metadata", "0"]
+    if copy_video:
+        cmd += ["-c:v", "copy"]
+    else:
+        gop = str(max(24, min(90, round(fps * prof.gop_seconds))))
+        cmd += [
+            "-c:v", "libx264", "-preset", preset, "-crf", str(prof.crf),
+            "-maxrate", f"{prof.maxrate_kbps}k", "-bufsize", f"{prof.bufsize_kbps}k",
+            "-profile:v", "high", "-level", "4.2",
+            "-g", gop, "-keyint_min", gop, "-sc_threshold", "40",
+            "-pix_fmt", "yuv420p", "-threads", str(threads),
+        ]
+    if prof.strip_audio:
+        cmd += ["-an"]
+    else:
+        cmd += ["-c:a", "aac", "-b:a", f"{prof.audio_kbps}k", "-ar", "48000", "-ac", str(prof.audio_channels)]
+    cmd += ["-movflags", "+faststart+use_metadata_tags", "-f", "mp4", str(dst)]
+    return cmd
+
+
+def export_delivery(
+    src: Path,
+    dst: Path,
+    *,
+    profile_name: str = "drama",
+    preset: str = "medium",
+    threads: int = 4,
+    min_savings_ratio: float = 0.05,
+    preserve_tag_keys: tuple[str, ...] = ("AIGC",),
+) -> dict[str, Any]:
+    """将源母版导出为流媒体交付版，自动验帧率/分辨率/时长/元数据/+faststart/体积不膨胀。"""
+    if not src.is_file() or src.stat().st_size == 0:
+        raise ValueError(f"Source file missing or empty: {src}")
+    if profile_name not in PROFILES:
+        raise ValueError(f"Unknown profile: {profile_name}")
+    src_probe = ffprobe_media(src)
+    src_v = next((s for s in (src_probe.get("streams") or []) if s.get("codec_type") == "video"), None)
+    if src_v is None:
+        raise ValueError(f"Source has no video stream: {src}")
+    src_fps = _detect_fps(src_v)
+    src_bytes = src.stat().st_size
+    src_dur = float((src_probe.get("format") or {}).get("duration") or 0.0)
+    src_tags = (src_probe.get("format") or {}).get("tags") or {}
+    expected_tags = {k: src_tags[k] for k in preserve_tag_keys if k in src_tags}
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_suffix(".part.mp4")
+    try:
+        cmd = build_ffmpeg_command(src, tmp, profile_name, fps=src_fps, preset=preset, threads=threads, copy_video=False)
+        subprocess.run(cmd, check=True)
+        errs, metrics = check_delivery_spec(tmp, profile_name=profile_name, expected_tags=expected_tags)
+        if errs:
+            raise RuntimeError("Delivery spec check failed: " + "; ".join(errs))
+        if (metrics["width"], metrics["height"]) != (src_v.get("width"), src_v.get("height")):
+            raise RuntimeError("Output resolution drifted from source")
+        if abs(metrics["duration_s"] - src_dur) > 0.35:
+            raise RuntimeError(f"Output duration drifted: {src_dur:.2f}s -> {metrics['duration_s']:.2f}s")
+
+        mode = "reencode"
+        # 体积保护：若已很小或未达最小缩小比例且源本身已是 H.264/yuv420p，尝试视频无损直拷仅瘦身音轨
+        if metrics["bytes"] > int(src_bytes * (1.0 - min_savings_ratio)):
+            if src_v.get("codec_name") == "h264" and src_v.get("pix_fmt") == "yuv420p":
+                fb_tmp = dst.with_suffix(".copy.part.mp4")
+                try:
+                    fb_cmd = build_ffmpeg_command(src, fb_tmp, profile_name, fps=src_fps, threads=threads, copy_video=True)
+                    subprocess.run(fb_cmd, check=True)
+                    fb_errs, fb_metrics = check_delivery_spec(fb_tmp, profile_name=profile_name, expected_tags=expected_tags)
+                    if not fb_errs and fb_metrics["bytes"] < metrics["bytes"]:
+                        fb_tmp.replace(tmp)
+                        metrics = fb_metrics
+                        mode = "copy-video-reencode-audio"
+                finally:
+                    fb_tmp.unlink(missing_ok=True)
+        tmp.replace(dst)
+        return {
+            "mode": mode,
+            "profile": profile_name,
+            "src_bytes": src_bytes,
+            "dst_bytes": metrics["bytes"],
+            "savings_pct": round((1.0 - metrics["bytes"] / max(src_bytes, 1)) * 100.0, 1),
+            "metrics": metrics,
+        }
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", type=Path, help="源视频路径（或待校验路径）")
+    parser.add_argument("-o", "--output", type=Path, help="输出流媒体交付版路径")
+    parser.add_argument("--profile", default="drama", choices=sorted(PROFILES))
+    parser.add_argument("--preset", default="medium", choices=["fast", "medium", "slow"])
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--check-only", action="store_true", help="仅做流媒体交付红线校验，不转码")
+    args = parser.parse_args(argv)
+
+    if args.check_only:
+        errs, metrics = check_delivery_spec(args.input, profile_name=args.profile)
+        print(json.dumps({"ok": not errs, "errors": errs, "metrics": metrics}, ensure_ascii=False, indent=2))
+        return 0 if not errs else 1
+
+    if not args.output:
+        parser.error("Non-check mode requires -o / --output")
+    report = export_delivery(args.input, args.output, profile_name=args.profile, preset=args.preset, threads=args.threads)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

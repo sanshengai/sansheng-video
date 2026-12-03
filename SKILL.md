@@ -100,4 +100,4 @@ metadata:
 **共享底座（三条路线共用，按当前阶段取用）**
 - 阶段 1：[制作单模板](references/brief-template.md)、[数字默认值与套路清单](references/craft-defaults.md)、[封面与首帧](references/video-covers.md)。
 - 阶段 2–3：[资源配置](references/assets-and-profile.md)、[生产事件与工具](references/events-and-tools.md)、[TTS 选型与制作](references/tts.md)；缺件才查 [Openverse 音效](references/openverse-sfx.md)、[在线画面素材](references/stock-footage.md)。
-- 阶段 6–7：[独立评审](references/independent-review.md)、[发布交接](references/publish-handoff.md)（交 `sansheng-distribute`）、[来源与采用](references/sources.md)。
+- 阶段 6–7：[独立评审](references/independent-review.md)、[网页与移动端流媒体交付](references/web-delivery.md)（`export_web_delivery.py` 母版转秒开分发版与红线自检）、[发布交接](references/publish-handoff.md)（交 `sansheng-distribute`）、[来源与采用](references/sources.md)。

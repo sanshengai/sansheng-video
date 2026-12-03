@@ -1,0 +1,90 @@
+"""流媒体秒开导出脚本 export_web_delivery.py 的正反例与空输入单测。"""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import export_web_delivery as ewd  # noqa: E402
+
+
+def _make_sample(path: Path, *, faststart: bool = True, gop: int = 48, crf: int = 16, audio_kbps: str = "192k", tag: str | None = None) -> Path:
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=4",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", str(crf),
+        "-g", str(gop), "-keyint_min", str(gop), "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", audio_kbps, "-ar", "48000", "-ac", "2",
+    ]
+    if tag:
+        cmd += ["-metadata", f"AIGC={tag}"]
+    if faststart:
+        cmd += ["-movflags", "+faststart+use_metadata_tags"]
+    else:
+        cmd += ["-movflags", "+use_metadata_tags"]
+    cmd.append(str(path))
+    subprocess.run(cmd, check=True)
+    return path
+
+
+def test_export_web_delivery_shrinks_master_and_preserves_metadata(tmp_path: Path):
+    tag = '{"Label":"1","ContentProducer":"studio-demo"}'
+    src = _make_sample(tmp_path / "master.mp4", faststart=False, gop=240, crf=10, audio_kbps="256k", tag=tag)
+    dst = tmp_path / "web.mp4"
+
+    # 母版未开 faststart 且音频超标，check-only 必须拒绝
+    bad_errs, _ = ewd.check_delivery_spec(src, profile_name="drama")
+    assert any("faststart" in e for e in bad_errs)
+    assert any("Audio bitrate" in e for e in bad_errs)
+
+    # 导出流媒体交付版后必须通过全部检查并保真分辨率与元数据
+    report = ewd.export_delivery(src, dst, profile_name="drama", preset="fast", threads=2)
+    assert dst.is_file()
+    assert report["dst_bytes"] < report["src_bytes"]
+    ok_errs, metrics = ewd.check_delivery_spec(dst, profile_name="drama", expected_tags={"AIGC": tag})
+    assert ok_errs == []
+    assert metrics["moov_before_mdat"] is True
+    assert metrics["width"] == 640 and metrics["height"] == 360
+    assert metrics["max_gop_seconds"] is not None and metrics["max_gop_seconds"] <= 3.5
+
+
+def test_splash_profile_strips_audio_and_enforces_short_gop(tmp_path: Path):
+    src = _make_sample(tmp_path / "splash_src.mp4", faststart=False, gop=120, crf=12, audio_kbps="192k")
+    dst = tmp_path / "splash_web.mp4"
+    ewd.export_delivery(src, dst, profile_name="splash", preset="fast", threads=2)
+    errs, metrics = ewd.check_delivery_spec(dst, profile_name="splash")
+    assert errs == []
+    assert metrics["audio_codec"] is None
+    assert metrics["moov_before_mdat"] is True
+
+
+def test_check_delivery_spec_rejects_long_gop_missing_and_empty_files(tmp_path: Path):
+    # 长 GOP 反例（6 秒视频仅 1 个关键帧）
+    long_gop = tmp_path / "long_gop.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "color=c=navy:size=320x180:rate=24:duration=6",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+        "-g", "250", "-keyint_min", "250", "-sc_threshold", "0", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "1",
+        "-movflags", "+faststart", str(long_gop),
+    ], check=True)
+    errs, _ = ewd.check_delivery_spec(long_gop, profile_name="drama")
+    assert any("GOP" in e for e in errs)
+
+    # 空文件与不存在文件必须拒绝
+    empty = tmp_path / "empty.mp4"
+    empty.write_bytes(b"")
+    for bad in (empty, tmp_path / "missing.mp4"):
+        e, _ = ewd.check_delivery_spec(bad, profile_name="drama")
+        assert e
+    with pytest.raises(ValueError):
+        ewd.export_delivery(empty, tmp_path / "out.mp4")
+    with pytest.raises(ValueError):
+        ewd.check_delivery_spec(long_gop, profile_name="nonexistent")
