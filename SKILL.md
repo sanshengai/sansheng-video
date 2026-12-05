@@ -1,9 +1,9 @@
 ---
 name: sansheng-video
-description: 制作或修改视频：宣传片、知识/代码动画、AI 短片、口播与录屏剪辑、配音配乐字幕封面与成片交付。仅研究他人成片用 video-reverse，静图交 sansheng-image。
+description: 制作或修改视频：宣传片、知识/代码动画、AI 短片、口播与录屏剪辑、配音配乐字幕、封面与在线播放版的成片交付。仅研究他人成片用 video-reverse，静图交 sansheng-image。
 metadata:
   author: sanshengai
-  version: "2.11.0"
+  version: "2.12.0"
   compatibility: Python >=3.10, Node >=22, FFmpeg and HyperFrames 0.8.72; Playwright for browser checks; numpy and Pillow for delivery QA
 ---
 
@@ -41,11 +41,11 @@ metadata:
 
 | 阶段 | 交出什么 | 进入下一步的条件 | 读哪份 |
 |---|---|---|---|
-| 1 制作单 | `brief.md`，按[制作单模板](references/brief-template.md)（路线 A 同时锁定主风格模块与角色/场景资产） | `check_brief.py` 无缺项；核心主张、结构或牵动全片的视觉方向已有作者判断，或作者已授权 Agent 自行决定（选择写进「自主决定」） | [制作流程 §1](references/production.md#1-内容变成影片) |
+| 1 制作单 | `brief.md`，按[制作单模板](references/brief-template.md)（路线 A 同时锁定主风格模块与角色/场景资产；面向发布的片子同时定封面样式与是否嵌首帧，系列在样板集就定稿） | `check_brief.py` 无缺项；核心主张、结构或牵动全片的视觉方向已有作者判断，或作者已授权 Agent 自行决定（选择写进「自主决定」） | [制作流程 §1](references/production.md#1-内容变成影片) |
 | 2 镜头与素材声音 | 每镜 ID、目的、变化和声音决定；路线 A 含首帧静图（`sansheng-image` `board`）与三态核对 | 每个镜头都有可取得的画面和声音决定；路线 A 经 `lint_video_prompt.py` 零 error 且首帧审阅通过；缺件就停在这一步并在制作单写明缺什么 | 路线 A 读 [生成镜头](references/generated-shots.md)；路线 B 读 [§2](references/production.md#2-镜头设计) |
 | 3 时间源 | `timeline.json` 或 EDL；真实旁白块 | `production_timeline.py validate` 通过（不写文件，制作时再 export／check）；`check_readability.py` 的提示已处理或写了理由 | [§3](references/production.md#3-按声音角色确定真实时间)、[生产事件与工具](references/events-and-tools.md) |
 | 4 风险片段验证 | 覆盖最不确定处的一段连续片段（路线 A 为 3–5 镜动态画风小样） | 开篇、关键交接、画风动态和音乐成立；已验证的方向和局部任务跳过此步 | [§4](references/production.md#4-制作与修订) |
-| 5 全片制作 | 成片与渲染回执 | 计划的声音全部入轨；全片能连续播放 | [§4](references/production.md#4-制作与修订) |
+| 5 全片制作 | 母版成片、在线播放版、横竖封面图与渲染回执（嵌首帧的项目在同一次渲染里嵌好） | 计划的声音全部入轨；全片能连续播放；封面与在线播放版随本集一次产出，不留给发布前补做 | [§4](references/production.md#4-制作与修订)、[成片交付](references/delivery.md) |
 | 6 测量与独立评审 | `qa/summary.md`、三张联系表、评审意见 | 响度达标；P0 已修，最多再修一轮复查 | [§5](references/production.md#5-检查和交付)、[独立评审](references/independent-review.md) |
 | 7 听审与交付 | 交付目录、交付报告 | 下面的交付清单逐条有证据 | [§5](references/production.md#交付报告) |
 
@@ -59,7 +59,8 @@ metadata:
 |---|---|---|
 | 1 | 最终文件完整解码，画幅、帧率、时长、音轨与制作单一致 | ffprobe／渲染回执 |
 | 2 | 成片响度在平台目标 ±1 LU 内，真峰值 ≤ −1 dBTP | `qa_delivery.py` |
-| 3 | 首帧是完整构图；面向发布的片子有封面 | 首帧截图、封面文件 |
+| 3 | 首帧是完整构图；面向发布的片子随本集产出横竖封面图，约定嵌首帧的已在成片里嵌好（不嵌须在制作单写理由） | 首帧截图、封面文件、渲染回执 |
+| 3a | 要在网页或 App 播放的片子：在线播放版按[成片交付](references/delivery.md)档位从母版导出并过 `export_web_delivery.py --check-only`；封面图过 `export_covers.py --check-only`；上云只传这两类，走 profile 的受管入口 | 导出回执、`covers.json` |
 | 4 | 竖屏信息流（profile 的 `delivery.feed_platforms`）开头 3 秒：评审只看 0–3 秒联系表就能说出这片讲什么，或制作单已写豁免理由；说不出时记 P1，修好或在交付报告说明 | 评审意见 |
 | 5 | 讲解类片子的术语已说出并显示 | 字幕／画面文字 |
 | 6 | 最长句、字幕读速、手机安全区没有未处理的提示 | `check_readability.py`、手机尺寸联系表 |
@@ -73,7 +74,7 @@ metadata:
 ## 铁律
 
 - 不编造事实、数据、亲身经历、界面状态或 AI 回复；生成画面不冒充真实证据，模拟窗口标为示意。
-- 不自动安装 latest、不调用付费生成服务、不上传、不发布；制作授权不等于发布或付费授权。生成图像、TTS、搜索等使用宿主已有且获授权的工具，其他 API 不伪装已提供。缺组件时明说缺什么，不偷换供应商，也不降为静态卡片冒充完成。
+- 不自动安装 latest、不调用付费生成服务；上传与发布须作者授权，授权后走 profile 指定的受管入口；制作授权不等于发布或付费授权。生成图像、TTS、搜索等使用宿主已有且获授权的工具，其他 API 不伪装已提供。缺组件时明说缺什么，不偷换供应商，也不降为静态卡片冒充完成。
 - 机器检查只证明技术项。完整播放、音色、叙事和审美要靠真实视听；没试听就标「待验」，可以先交候选；不代填人工批准，不用自评分代替作者认可。
 - 时间只有一个来源：`timeline.json` 或 EDL。改了时间数据就重建它的消费者，不手改派生产物；修订用新输出名，保留旧版本。
 - 声音随场景决定：保留够用的原声、补合适的素材，或有意留白；空计划不算决定。拟采用的声音必须进入音轨并检查最终混音，但不要求每镜都加音效。
@@ -98,6 +99,6 @@ metadata:
 - [媒体编辑](references/media-editing.md)、[EDL 结构](references/edl-schema.md)、[多画幅与局部反馈](references/multi-aspect-revisions.md)。
 
 **共享底座（三条路线共用，按当前阶段取用）**
-- 阶段 1：[制作单模板](references/brief-template.md)、[数字默认值与套路清单](references/craft-defaults.md)、[封面与首帧](references/video-covers.md)。
+- 阶段 1：[制作单模板](references/brief-template.md)、[数字默认值与套路清单](references/craft-defaults.md)、[封面与首帧](references/video-covers.md)（定样式与是否嵌首帧）。
 - 阶段 2–3：[资源配置](references/assets-and-profile.md)、[生产事件与工具](references/events-and-tools.md)、[TTS 选型与制作](references/tts.md)；缺件才查 [Openverse 音效](references/openverse-sfx.md)、[在线画面素材](references/stock-footage.md)。
-- 阶段 6–7：[独立评审](references/independent-review.md)、[网页与移动端流媒体交付](references/web-delivery.md)（`export_web_delivery.py` 母版转秒开分发版与红线自检）、[发布交接](references/publish-handoff.md)（交 `sansheng-distribute`）、[来源与采用](references/sources.md)。
+- 阶段 5–7：[成片交付](references/delivery.md)（母版／在线播放版／封面图规格、上云与缓存、profile 交付配置、交 `sansheng-distribute`）、[独立评审](references/independent-review.md)、[来源与采用](references/sources.md)。

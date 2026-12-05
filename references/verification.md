@@ -1,9 +1,9 @@
-# Verification status
+# 验证说明
 
-Release preparation was checked in a fresh virtual environment with an empty HOME and no private profile or API credentials: 122 tests and 83 subtests passed. Coverage includes real FFmpeg source-audio editing, narration evidence, event/SFX linkage, ducking, stale build/render/review rejection, configuration precedence and geometry input validation.
+发布前在干净虚拟环境（空 HOME、无私有 profile、无 API 凭据）运行 `python3 -m pytest -q tests`，全部通过才发布。测试覆盖真实 FFmpeg 的原声剪辑、旁白证据、事件与音效接线、避让、过期构建／渲染／评审拒绝、配置优先级、几何输入校验、在线播放版红线与封面导出规格。
 
-A synthetic two-second HTML project rendered through the public adapter and decoded completely at 1280×720, 30fps. Five sampled times matched across forward, reverse and cold-start seeks. A deliberately shortened timeline was rejected; the fixture was corrected without relaxing the checker. Changing the real HTML dependency or timeline invalidated the render receipt; restoring the timeline restored validity. No sample was submitted as aesthetic approval.
+一个合成的两秒 HTML 工程经公开适配器渲染并完整解码（1280×720、30 fps）；顺序、逆序与冷启动取帧一致；故意缩短的时间线被拒绝，修正夹具而不放宽检查器；改动实际依赖或时间线会使渲染回执失效。样例不作为审美认可提交。
 
-Both the public and the private local redaction hooks rejected real temporary commits containing their respective prohibited inputs; a neutral commit succeeded. The public file set and relative documentation links were checked before publication. Third-party license texts are retained; runtime packages and media are not bundled.
+公开与私有的脱敏钩子都实际拒绝过含禁用输入的临时提交。第三方许可文本随包保留，运行时包与媒体不捆绑。
 
-These tests establish only the behavior they exercise. They do not establish cinematic quality, voice suitability, complete upstream feature parity or success on every operating system. Known adapter limits: HyperFrames 0.8.72 and 30fps; explicit runtime/browser paths; absolute runtime receipts must be rebuilt after migration. Manual audiovisual review remains separate.
+这些测试只证明它们覆盖的行为，不证明影片质量、音色适配、上游功能完整或所有系统可用。已知限制：HyperFrames 0.8.72 与 30 fps；运行时与浏览器路径需显式指定；迁移后须重建绝对路径回执。人工视听评审单列。
