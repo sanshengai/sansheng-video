@@ -8,7 +8,7 @@
     {
       "name": "sansheng-video",
       "source": "./",
-      "version": "2.13.0",
+      "version": "2.14.0",
       "description": "One video production skill: AI video generation, reference remake & element swap, HyperFrames code animation, real-media FFmpeg editing, audio and QA delivery."
     }
   ]

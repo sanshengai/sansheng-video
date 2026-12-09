@@ -3,7 +3,7 @@ name: sansheng-video
 description: 制作或修改视频：宣传片、知识/代码动画、AI 短片、口播与录屏剪辑、配音配乐字幕、封面与在线播放版的成片交付。仅研究他人成片用 video-reverse，静图交 sansheng-image。
 metadata:
   author: sanshengai
-  version: "2.13.0"
+  version: "2.14.0"
   compatibility: Python >=3.10, Node >=22, FFmpeg and HyperFrames 0.8.72; Playwright for browser checks; numpy and Pillow for delivery QA
 ---
 
