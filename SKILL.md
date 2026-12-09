@@ -93,7 +93,7 @@ metadata:
 
 **路线 B · 代码与图解动画（仅代码视频任务读取）**
 - 视觉与动效：[视觉机制](references/visual-craft.md)、[HyperFrames 执行](references/hyperframes.md)、[动效与音效](references/motion-and-sound.md)；探索风格或段落编排查 [Lemo 风格与实现](references/lemo-opuscar.md)、[视频案例参考](references/opus-video-cases.md)。
-- 题材手册：宣传片读 [宣传片方法](references/promotion-film.md)、[真实作品选材](references/promotion-selection.md)、[证据与交付工具](references/promotion-evidence.md)；真实网页读 [真实网页介绍](references/web-walkthrough.md)；知识与系列表达读 [知识解释与系列表达](references/knowledge-explainers.md)；数理推导读 [数理推导与图解动画](references/stem-explainers.md)。
+- 题材手册：宣传片读 [宣传片方法](references/promotion-film.md)、[真实作品选材](references/promotion-selection.md)、[证据与交付工具](references/promotion-evidence.md)；真实网页读 [真实网页介绍](references/web-walkthrough.md)；知识与系列表达读 [知识解释与系列表达](references/knowledge-explainers.md)；数理化推导读 [数理推导与图解动画](references/stem-explainers.md)（支持纯 HyperFrames 轻量版与可选 ManimGX + 本地离线 KaTeX 混血双引擎，附 `stem_hybrid_kit.py` 裸 Unicode 门禁、碰撞巡检与无损叠轨工具）。
 
 **路线 C · 真实媒体与口播剪辑**
 - [媒体编辑](references/media-editing.md)、[EDL 结构](references/edl-schema.md)、[多画幅与局部反馈](references/multi-aspect-revisions.md)。

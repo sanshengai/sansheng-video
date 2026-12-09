@@ -1,0 +1,541 @@
+#!/usr/bin/env python3
+"""Hybrid STEM video toolkit: bare-Unicode math script gate, offline KaTeX tokenizer,
+ManimGX inspect layout parser, VFR-to-CFR act normalizer, and lossless shell overlay compositor.
+
+Pure Python standard library (zero third-party Python dependencies).
+Runtime binaries (`ffmpeg`, `ffprobe`) are invoked only when executing media commands.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from typing import Iterable, Sequence
+
+# Unicode superscripts & subscripts that cause mismatched CJK font fallback in Chromium/SVG.
+UNICODE_SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ"
+UNICODE_SUBSCRIPTS = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓ"
+UNICODE_SCRIPT_CHARS = UNICODE_SUPERSCRIPTS + UNICODE_SUBSCRIPTS
+
+SUP_TO_ASCII = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ", "0123456789+-=()ni")
+SUB_TO_ASCII = str.maketrans("₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓ", "0123456789+-=()aeox")
+
+BARE_SCRIPT_RE = re.compile(rf"[^\s<>\"']*[({re.escape(UNICODE_SCRIPT_CHARS)})][^\s<>\"']*")
+SCRIPT_CHAR_RE = re.compile(f"[{re.escape(UNICODE_SCRIPT_CHARS)}]+")
+
+# Math expression tokenizer for Chinese/English mixed subtitles, titles, and recap cards.
+MATH_TOKEN_RE = re.compile(
+    r"(?:"
+    r"\([0-9a-zA-Z\-]+[⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ]+\)[⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ]+"
+    r"|\(\-\d+\)[⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ]+"
+    r"|\-?[0-9a-zA-Z]+(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿⁱ]+|[₀₁₂₃₄₅₆₇₈₉ₐₑₒₓ]+)+(?:[0-9a-zA-Z]+(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿⁱ]+|[₀₁₂₃₄₅₆₇₈₉ₐₑₒₓ]+)*)*"
+    r"|\(mod\s*\d+\)"
+    r"|\bmod\s*\d+\b"
+    r")"
+)
+
+# ManimGX inspect/render layout warning parser.
+# Example lines:
+#   layout: 3 problems
+#     [1] t=12.2–15.45s (scene.py:89)  digits (Text '...') and err_txt (Text '...'): texts overlap
+#     [3] t=19.8–31.1s (scene.py:89)  node (Text '一'): text is 6 px tall at 1080p
+LAYOUT_PROBLEM_RE = re.compile(r"^\s*\[(\d+)\]\s+(.+)$")
+SINGLE_STROKE_CJK_HEIGHT_RE = re.compile(
+    r"\(Text\s+'([一二三—\-])'\):\s+text is \d+ px tall at \d+p\s*$"
+)
+
+
+# ---------------------------------------------------------------------------
+# 1. Bare Unicode superscript/subscript detector & offline KaTeX tokenizer
+# ---------------------------------------------------------------------------
+
+def unicode_math_to_latex(token: str) -> str:
+    """Convert a single inline Unicode math token into clean LaTeX for KaTeX/Typst."""
+    if not isinstance(token, str) or not token.strip():
+        raise ValueError("数学 token 不能为空")
+    tok = token.strip()
+    if re.fullmatch(r"\(mod\s*\d+\)", tok):
+        num = re.search(r"\d+", tok).group(0)
+        return rf"(\text{{mod }}\,{num})"
+    if re.fullmatch(r"mod\s*\d+", tok):
+        num = re.search(r"\d+", tok).group(0)
+        return rf"\text{{mod }}\,{num}"
+
+    m_nested = re.fullmatch(
+        r"\(([0-9a-zA-Z\-]+)([⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ]+)\)([⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ]+)", tok
+    )
+    if m_nested:
+        base, e1, e2 = m_nested.groups()
+        return f"({base}^{{{e1.translate(SUP_TO_ASCII)}}})^{{{e2.translate(SUP_TO_ASCII)}}}"
+
+    m_neg = re.fullmatch(r"\((\-\d+)\)([⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ]+)", tok)
+    if m_neg:
+        base, exp = m_neg.groups()
+        return f"({base})^{{{exp.translate(SUP_TO_ASCII)}}}"
+
+    # Generic base with sequential superscript / subscript runs (supports H₂O, v₀, x², 2²⁰²⁷, SO₄²⁻).
+    out: list[str] = []
+    i = 0
+    n = len(tok)
+    while i < n:
+        ch = tok[i]
+        if ch in UNICODE_SUPERSCRIPTS:
+            j = i
+            while j < n and tok[j] in UNICODE_SUPERSCRIPTS:
+                j += 1
+            out.append(f"^{{{tok[i:j].translate(SUP_TO_ASCII)}}}")
+            i = j
+        elif ch in UNICODE_SUBSCRIPTS:
+            j = i
+            while j < n and tok[j] in UNICODE_SUBSCRIPTS:
+                j += 1
+            out.append(f"_{{{tok[i:j].translate(SUB_TO_ASCII)}}}")
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def tokenize_math_text(text: str) -> list[dict[str, str]]:
+    """Split mixed prose + Unicode math into deterministic text / tex segments for offline KaTeX."""
+    if not isinstance(text, str):
+        raise ValueError("输入文本必须为字符串")
+    if not text:
+        return []
+
+    tokens: list[dict[str, str]] = []
+    pos = 0
+    for m in MATH_TOKEN_RE.finditer(text):
+        if m.start() > pos:
+            tokens.append({"type": "text", "value": text[pos:m.start()]})
+        raw = m.group(0)
+        tokens.append({"type": "tex", "value": unicode_math_to_latex(raw), "raw": raw})
+        pos = m.end()
+    if pos < len(text):
+        tokens.append({"type": "text", "value": text[pos:]})
+    return tokens
+
+
+@dataclass(frozen=True)
+class UnicodeScriptFinding:
+    line: int
+    token: str
+    suggested_latex: str
+    excerpt: str
+
+
+def check_unicode_math_scripts(text: str, *, strip_html_comments: bool = True) -> list[UnicodeScriptFinding]:
+    """Find bare Unicode superscript/subscript characters that break CJK font fallback.
+
+    Returns a list of findings (empty list means clean).
+    """
+    if not isinstance(text, str):
+        raise ValueError("待检文本必须为字符串")
+    if not text.strip():
+        raise ValueError("待检文本不能为空")
+
+    cleaned = re.sub(r"<!--[\s\S]*?-->", lambda m: "\n" * m.group(0).count("\n"), text) if strip_html_comments else text
+    findings: list[UnicodeScriptFinding] = []
+    for lineno, line_str in enumerate(cleaned.splitlines(), start=1):
+        for m in SCRIPT_CHAR_RE.finditer(line_str):
+            # Expand outward to capture the readable token around the script run
+            s = m.start()
+            e = m.end()
+            while s > 0 and not line_str[s - 1].isspace() and line_str[s - 1] not in "<>\"',;()[]{}:":
+                s -= 1
+            while e < len(line_str) and not line_str[e].isspace() and line_str[e] not in "<>\"',;()[]{}:":
+                e += 1
+            tok = line_str[s:e]
+            findings.append(
+                UnicodeScriptFinding(
+                    line=lineno,
+                    token=tok,
+                    suggested_latex=unicode_math_to_latex(tok),
+                    excerpt=line_str.strip()[:120],
+                )
+            )
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# 2. ManimGX inspect / render layout audit parser
+# ---------------------------------------------------------------------------
+
+def check_manimgx_layout_output(
+    output_text: str,
+    *,
+    ignore_single_stroke_cjk: bool = True,
+) -> dict[str, object]:
+    """Parse stdout/stderr from `manimgx inspect` or `manimgx render` into a hard gate verdict.
+
+    - Fails on empty output (cannot silently pass an empty log).
+    - Fails on any real overlap, clipping, or out-of-frame warning.
+    - Optionally ignores single-stroke CJK height notices (e.g. `'一'` being 5--6 px tall).
+    """
+    if not isinstance(output_text, str) or not output_text.strip():
+        raise ValueError("ManimGX 输出日志不能为空")
+
+    blocking: list[str] = []
+    ignored: list[str] = []
+    saw_layout_summary = False
+
+    for line in output_text.splitlines():
+        low = line.strip().lower()
+        if low.startswith("layout:"):
+            saw_layout_summary = True
+            continue
+        m = LAYOUT_PROBLEM_RE.match(line)
+        if not m:
+            continue
+        detail = m.group(2).strip()
+        if ignore_single_stroke_cjk and SINGLE_STROKE_CJK_HEIGHT_RE.search(detail):
+            ignored.append(detail)
+        else:
+            blocking.append(detail)
+
+    if not saw_layout_summary and not blocking and not ignored:
+        raise ValueError("日志中未找到 ManimGX 的 layout 巡检段，无法放行")
+
+    return {
+        "ok": len(blocking) == 0,
+        "blocking_count": len(blocking),
+        "ignored_count": len(ignored),
+        "blocking": blocking,
+        "ignored": ignored,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3. ManimGX VFR -> CFR 30fps act normalization & concat planner
+# ---------------------------------------------------------------------------
+
+def build_cfr_concat_plan(
+    acts: Sequence[dict[str, object]],
+    *,
+    fps: int = 30,
+    pad_tail_s: float = 1.5,
+    crf: int = 17,
+    check_files_exist: bool = True,
+) -> list[dict[str, object]]:
+    """Validate per-act ManimGX clip specs and build exact VFR->CFR ffmpeg normalize commands."""
+    if not isinstance(acts, Sequence) or len(acts) == 0:
+        raise ValueError("acts 清单不能为空")
+    if fps <= 0 or fps > 120:
+        raise ValueError(f"非法帧率 fps={fps}")
+    if pad_tail_s < 0:
+        raise ValueError(f"pad_tail_s 不能为负数：{pad_tail_s}")
+
+    seen_ids: set[str] = set()
+    plan: list[dict[str, object]] = []
+    for idx, item in enumerate(acts):
+        if not isinstance(item, dict):
+            raise ValueError(f"acts[{idx}] 必须为对象")
+        act_id = str(item.get("id", "")).strip()
+        if not act_id:
+            raise ValueError(f"acts[{idx}] 缺少非空 id")
+        if act_id in seen_ids:
+            raise ValueError(f"acts 存在重复 id：{act_id}")
+        seen_ids.add(act_id)
+
+        src_raw = str(item.get("src", "")).strip()
+        if not src_raw:
+            raise ValueError(f"acts[{idx}] ({act_id}) 缺少 src 路径")
+        src_path = Path(src_raw)
+        if check_files_exist and not src_path.is_file():
+            raise FileNotFoundError(f"缺少分幕视频文件：{src_path}")
+
+        try:
+            duration = float(item["duration"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"acts[{idx}] ({act_id}) 缺少合法 duration") from exc
+        if duration <= 0:
+            raise ValueError(f"acts[{idx}] ({act_id}) duration 必须大于 0：{duration}")
+
+        vf = (
+            f"tpad=stop_mode=clone:stop_duration={pad_tail_s:.3f},"
+            f"fps={fps},trim=duration={duration:.6f},setpts=PTS-STARTPTS"
+        )
+        plan.append({
+            "id": act_id,
+            "src": str(src_path),
+            "duration": round(duration, 6),
+            "vf": vf,
+            "fps": fps,
+            "crf": crf,
+        })
+    return plan
+
+
+def normalize_and_concat_acts(
+    acts: Sequence[dict[str, object]],
+    output_mp4: Path,
+    work_dir: Path,
+    *,
+    fps: int = 30,
+    pad_tail_s: float = 1.5,
+    crf: int = 17,
+) -> dict[str, object]:
+    """Normalize ManimGX VFR clips to exact-duration CFR and concatenate losslessly."""
+    plan = build_cfr_concat_plan(acts, fps=fps, pad_tail_s=pad_tail_s, crf=crf, check_files_exist=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    output_mp4.parent.mkdir(parents=True, exist_ok=True)
+
+    concat_entries: list[str] = []
+    results: list[dict[str, object]] = []
+    for entry in plan:
+        dst = work_dir / f"{entry['id']}.cfr.mp4"
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-loglevel", "error",
+                "-i", str(entry["src"]),
+                "-vf", str(entry["vf"]),
+                "-c:v", "libx264", "-crf", str(crf), "-preset", "veryfast",
+                "-pix_fmt", "yuv420p", "-an",
+                str(dst),
+            ],
+            check=True,
+        )
+        probe = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=nw=1:nk=1",
+                str(dst),
+            ],
+            capture_output=True, text=True, check=True,
+        )
+        actual = float(probe.stdout.strip())
+        concat_entries.append(f"file '{dst.resolve()}'")
+        results.append({
+            "id": entry["id"],
+            "target_duration": entry["duration"],
+            "actual_duration": round(actual, 3),
+            "cfr_mp4": str(dst),
+        })
+
+    concat_list = work_dir / "acts_concat.txt"
+    concat_list.write_text("\n".join(concat_entries) + "\n", encoding="utf-8")
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-f", "concat", "-safe", "0", "-i", str(concat_list),
+            "-c", "copy", "-movflags", "+faststart",
+            str(output_mp4),
+        ],
+        check=True,
+    )
+    return {"output_mp4": str(output_mp4), "acts": results}
+
+
+# ---------------------------------------------------------------------------
+# 4. Lossless Shell + Central Stage Overlay Filter & Compositor
+# ---------------------------------------------------------------------------
+
+def build_overlay_filter(
+    *,
+    shell_size: tuple[int, int],
+    stage_size: tuple[int, int],
+    offset: tuple[int, int],
+    start_s: float,
+    end_s: float,
+) -> str:
+    """Validate viewport geometry and return exact ffmpeg filter_complex for shell+stage overlay."""
+    sw, sh = int(shell_size[0]), int(shell_size[1])
+    vw, vh = int(stage_size[0]), int(stage_size[1])
+    ox, oy = int(offset[0]), int(offset[1])
+
+    if sw <= 0 or sh <= 0 or vw <= 0 or vh <= 0:
+        raise ValueError("壳层与舞台宽高必须为正整数")
+    if vw % 2 != 0 or vh % 2 != 0:
+        raise ValueError(f"舞台宽高必须为偶数以兼容 yuv420p：{vw}x{vh}")
+    if ox < 0 or oy < 0 or ox + vw > sw or oy + vh > sh:
+        raise ValueError(
+            f"舞台视口越界：offset=({ox},{oy}) + stage=({vw},{vh}) 超出壳层 ({sw},{sh})"
+        )
+    if start_s < 0 or end_s <= start_s:
+        raise ValueError(f"非法叠加时间窗口：start_s={start_s}, end_s={end_s}")
+
+    return (
+        f"[1:v]setpts=PTS+{start_s:.3f}/TB[stem_stage];"
+        f"[0:v][stem_stage]overlay=x={ox}:y={oy}:"
+        f"enable='between(t,{start_s:.3f},{end_s:.3f})':eof_action=pass[vout]"
+    )
+
+
+def composite_hybrid(
+    *,
+    shell_mp4: Path,
+    stage_mp4: Path,
+    audio_path: Path | None,
+    output_mp4: Path,
+    shell_size: tuple[int, int] = (1920, 1080),
+    stage_size: tuple[int, int] = (1776, 748),
+    offset: tuple[int, int] = (72, 112),
+    start_s: float = 0.0,
+    end_s: float = 10.0,
+    crf: int = 24,
+    maxrate: str = "1400k",
+    bufsize: str = "2800k",
+    gop: int = 60,
+    dry_run: bool = False,
+) -> dict[str, object]:
+    """Build or run the ffmpeg command compositing a ManimGX stage onto a HyperFrames brand shell."""
+    fc = build_overlay_filter(
+        shell_size=shell_size,
+        stage_size=stage_size,
+        offset=offset,
+        start_s=start_s,
+        end_s=end_s,
+    )
+    if not dry_run:
+        if not shell_mp4.is_file():
+            raise FileNotFoundError(f"缺少外壳视频：{shell_mp4}")
+        if not stage_mp4.is_file():
+            raise FileNotFoundError(f"缺少中央舞台视频：{stage_mp4}")
+        if audio_path is not None and not audio_path.is_file():
+            raise FileNotFoundError(f"缺少音轨文件：{audio_path}")
+
+    cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(shell_mp4), "-i", str(stage_mp4)]
+    if audio_path is not None:
+        cmd += ["-i", str(audio_path)]
+    cmd += ["-filter_complex", fc, "-map", "[vout]"]
+    if audio_path is not None:
+        cmd += ["-map", "2:a:0"]
+    cmd += [
+        "-c:v", "libx264", "-preset", "medium", "-profile:v", "high", "-level:v", "4.2",
+        "-pix_fmt", "yuv420p", "-crf", str(crf), "-maxrate", maxrate, "-bufsize", bufsize,
+        "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
+    ]
+    if audio_path is not None:
+        cmd += ["-c:a", "copy"]
+    else:
+        cmd += ["-an"]
+    cmd += ["-movflags", "+faststart+use_metadata_tags", "-shortest", str(output_mp4)]
+
+    if not dry_run:
+        output_mp4.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(cmd, check=True)
+    return {"filter_complex": fc, "command": cmd, "output_mp4": str(output_mp4), "dry_run": dry_run}
+
+
+# ---------------------------------------------------------------------------
+# 5. CLI Entrypoint
+# ---------------------------------------------------------------------------
+
+def _parse_size(raw: str) -> tuple[int, int]:
+    parts = raw.lower().split("x")
+    if len(parts) != 2:
+        raise argparse.ArgumentTypeError(f"尺寸格式应为 WxH：{raw}")
+    return int(parts[0]), int(parts[1])
+
+
+def _parse_offset(raw: str) -> tuple[int, int]:
+    parts = raw.split(",")
+    if len(parts) != 2:
+        raise argparse.ArgumentTypeError(f"偏移格式应为 X,Y：{raw}")
+    return int(parts[0]), int(parts[1])
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Hybrid STEM video gates and compositing helpers.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_lint = sub.add_parser("lint-unicode", help="Reject bare Unicode superscripts/subscripts in HTML/SVG/JSON.")
+    p_lint.add_argument("files", nargs="+", help="One or more UTF-8 source files to inspect.")
+
+    p_tok = sub.add_parser("tokenize-math", help="Split mixed text + Unicode math into offline KaTeX tokens.")
+    p_tok.add_argument("text", help="Input prose or subtitle string.")
+
+    p_insp = sub.add_parser("check-inspect", help="Gate a ManimGX inspect/render log for 2D layout collisions.")
+    p_insp.add_argument("log_file", help="Path to saved stdout/stderr log, or '-' for stdin.")
+    p_insp.add_argument("--strict-single-stroke", action="store_true", help="Do not ignore single-stroke CJK height notices.")
+
+    p_cat = sub.add_parser("concat-acts", help="Normalize VFR ManimGX act clips to CFR and concatenate.")
+    p_cat.add_argument("manifest", help="JSON file with list of {id, src, duration}.")
+    p_cat.add_argument("-o", "--output", required=True, help="Output merged central stage MP4.")
+    p_cat.add_argument("--work-dir", required=True, help="Directory for normalized CFR act clips.")
+    p_cat.add_argument("--fps", type=int, default=30)
+    p_cat.add_argument("--dry-run", action="store_true")
+
+    p_comp = sub.add_parser("composite", help="Overlay central ManimGX stage onto HyperFrames brand shell.")
+    p_comp.add_argument("--shell", required=True, help="Brand shell MP4 (e.g. 1920x1080).")
+    p_comp.add_argument("--stage", required=True, help="Central STEM stage MP4 (e.g. 1776x748).")
+    p_comp.add_argument("--audio", help="Optional normalized AAC/M4A audio track.")
+    p_comp.add_argument("-o", "--output", required=True, help="Output composite MP4.")
+    p_comp.add_argument("--shell-size", type=_parse_size, default=(1920, 1080))
+    p_comp.add_argument("--stage-size", type=_parse_size, default=(1776, 748))
+    p_comp.add_argument("--offset", type=_parse_offset, default=(72, 112))
+    p_comp.add_argument("--start", type=float, required=True, help="Stage start time (s) on shell timeline.")
+    p_comp.add_argument("--end", type=float, required=True, help="Stage end time (s) on shell timeline.")
+    p_comp.add_argument("--dry-run", action="store_true")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.cmd == "lint-unicode":
+            report = []
+            for f in args.files:
+                p = Path(f)
+                if not p.is_file():
+                    raise FileNotFoundError(f"文件不存在：{p}")
+                hits = check_unicode_math_scripts(p.read_text(encoding="utf-8"))
+                report.append({
+                    "file": str(p),
+                    "ok": len(hits) == 0,
+                    "findings": [h.__dict__ for h in hits],
+                })
+            ok = all(r["ok"] for r in report)
+            print(json.dumps({"ok": ok, "files": report}, ensure_ascii=False, indent=2))
+            return 0 if ok else 1
+
+        if args.cmd == "tokenize-math":
+            if not args.text.strip():
+                raise ValueError("输入文本不能为空")
+            print(json.dumps(tokenize_math_text(args.text), ensure_ascii=False, indent=2))
+            return 0
+
+        if args.cmd == "check-inspect":
+            raw = sys.stdin.read() if args.log_file == "-" else Path(args.log_file).read_text(encoding="utf-8")
+            res = check_manimgx_layout_output(raw, ignore_single_stroke_cjk=not args.strict_single_stroke)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res["ok"] else 1
+
+        if args.cmd == "concat-acts":
+            acts_data = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+            if isinstance(acts_data, dict) and "acts" in acts_data:
+                acts_data = acts_data["acts"]
+            if args.dry_run:
+                plan = build_cfr_concat_plan(acts_data, fps=args.fps, check_files_exist=False)
+                print(json.dumps({"dry_run": True, "acts": plan}, ensure_ascii=False, indent=2))
+                return 0
+            res = normalize_and_concat_acts(acts_data, Path(args.output), Path(args.work_dir), fps=args.fps)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.cmd == "composite":
+            res = composite_hybrid(
+                shell_mp4=Path(args.shell),
+                stage_mp4=Path(args.stage),
+                audio_path=Path(args.audio) if args.audio else None,
+                output_mp4=Path(args.output),
+                shell_size=args.shell_size,
+                stage_size=args.stage_size,
+                offset=args.offset,
+                start_s=args.start,
+                end_s=args.end,
+                dry_run=args.dry_run,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+    except (ValueError, FileNotFoundError, OSError, json.JSONDecodeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

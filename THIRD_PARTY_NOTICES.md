@@ -21,5 +21,7 @@ Adaptations remove upstream application dependencies, expose standalone CLI oper
 - [Playwright](https://github.com/microsoft/playwright), Apache-2.0; browser verification only, not bundled.
 - [FFmpeg](https://ffmpeg.org/legal.html), license depends on the installed build; executable not bundled.
 - [NumPy](https://numpy.org/) (BSD-3-Clause) and [Pillow](https://python-pillow.org/) (MIT-CMU); delivery QA only, not bundled.
+- [ManimGX](https://github.com/academa-labs/manimgx), optional STEM hybrid stage runtime (source MIT; prebuilt native wheels include x264 under GPL-3.0-or-later; rendered MP4 outputs carry no copyleft restriction). User-installed into an isolated Python 3.13+ venv when using STEM sub-route B2; not bundled.
+- [KaTeX](https://github.com/KaTeX/KaTeX), MIT; optional project-local offline formula renderer for HTML shells and subtitles; not bundled.
 
 Fonts, music, footage and generated assets must carry their own usage rights. Research credits for method-only references are in references/sources.md; the selected Motion Prompt example code and a Lemo reference catalog are distributed with their notices; upstream example media and full production installers are not bundled.

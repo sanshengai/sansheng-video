@@ -2,6 +2,15 @@
 
 ## [未发布]
 
+新增可选的「HyperFrames 品牌外壳 × ManimGX 中央数学舞台」数理化混血双引擎工作流与离线 KaTeX 公式字幕工具链，兼顾出版级矢量公式变形、3D 立体几何、自有品牌与无边框高亮字幕及自动防碰撞门禁；既有纯 HyperFrames 路线与全部命令完全向后兼容。
+
+**新增**
+- **数理混血双引擎工具与门禁（`scripts/stem_hybrid_kit.py`）**：纯 Python 标准库提供五项可复用能力 -- `lint-unicode` 拦截 HTML/SVG/字幕中易触发中文字体缺字回退错乱的裸写 Unicode 上下标（如 `2²⁰²⁷`、`H₂O`、`v₀`）并给出 LaTeX 替换建议；`tokenize-math` 将中英数混排文本拆分为离线 KaTeX token；`check-inspect` 解析 `manimgx inspect` 日志并在出现真实 2D 重叠或越界时阻断放行；`concat-acts` 将 ManimGX 分幕 VFR 成片按精确目标时长转为恒定帧率 CFR 并无损拼接；`composite` 校验视口边界与偶数尺寸后，把中央教学舞台无损叠轨进 HyperFrames 品牌外壳与音轨（附正反例与空输入单测 `tests/test_stem_hybrid_kit.py`）。
+
+**改进**
+- **数理推导手册升级（`references/stem-explainers.md`、`SKILL.md`）**：拆分轻量纯前端（子路线 B1）与混血双引擎（子路线 B2），固化裸 Unicode 上下标红线、中学数理正斜体符号规范、6 条去 PPT 化教学动效纪律、分幕 `TimedScene` 绝对时钟对齐与 ManimGX 0.1.x 实测避坑要点。
+- **可选依赖声明与来源致谢（`README.md`、`THIRD_PARTY_NOTICES.md`、`references/sources.md`）**：补充 ManimGX 与 KaTeX 可选运行时说明与许可边界（不捆绑、未启用时主线零感知），并登记参考的开源教学动画方法论来源。
+
 ## [2.12.0] -- 2026-12-05
 
 交付链重构：封面与在线播放版并入成片制作，一集在全片制作阶段一次产出「母版＋在线播放版＋横竖封面图＋回执」，不再留到发布前整季补转码、补封面；交付规范合并为一份，并新增封面导出工具。既有命令向后兼容。
