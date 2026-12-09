@@ -19,8 +19,23 @@ DEFAULT_MAX_WORDS: dict[str, int] = {
     "t2v": 150,
     "r2v-dialogue": 150,
     "omni-ref": 420,
+    "flow-i2v": 120,
+    "flow-r2v": 150,
+    "flow-t2v": 150,
     "keyframe": 220,
     "legacy": 320,
+}
+
+FLOW_MODES = frozenset({"flow-i2v", "flow-r2v", "flow-t2v"})
+FLOW_MODEL_REF_CAPS: dict[str, int] = {
+    "omni-1.2": 7,
+    "omni-1.2-flash": 7,
+    "omni-flash": 7,
+    "veo-lite": 3,
+    "veo-3.1-lite": 3,
+    "veo-lite-lp": 3,
+    "veo-fast": 3,
+    "veo-quality": 0,
 }
 
 REF_TAG_RE = re.compile(r"@(?:image|img|图片)\s*(\d+)", re.I)
@@ -181,6 +196,26 @@ I2V_ORBIT_OR_MORPH_PROP_RE = re.compile(
     r")\b",
     re.I,
 )
+# Google Flow (Omni 1.2 / Veo 3.1) empirically calibrated gates:
+# 1. Age words & minor descriptors trigger repeated safety refusals.
+FLOW_AGE_OR_MINOR_RE = re.compile(
+    r"(?:\b(?:\d{1,2}[\s-]*(?:years?[\s-]*old|yr[\s-]*old|y/o)|aged?\s+\d{1,2}|"
+    r"middle[\s-]*school(?:er)?s?|junior[\s-]*high|high[\s-]*school(?:er)?s?|"
+    r"elementary[\s-]*school|primary[\s-]*school|teenagers?|teens?|preteens?|"
+    r"minors?|children|child|kids?|schoolboys?|schoolgirls?|underage|adolescents?)\b"
+    r"|(?:初中生|中学生|小学生|未成年人?|青少年|\d{1,2}岁))",
+    re.I,
+)
+# 2. Film stock / format names ("35mm", "IMAX", "film grain") can render sprocket-hole borders in Flow.
+FLOW_FILM_STOCK_BORDER_RE = re.compile(
+    r"\b(?:35mm|16mm|8mm|70mm|imax|film\s+grain|film\s+stock|sprocket(?:\s+holes?)?)\b",
+    re.I,
+)
+# 3. Quoted dialogue ("...") can cause Flow/Omni to render literal on-screen subtitle text.
+FLOW_DIALOGUE_QUOTES_RE = re.compile(
+    r'(?:\b(?:says?|asks?|whispers?|replies?|shouts?|speaks?|dialogue)\s*[:,-]?\s*["“][^"”]{2,}["”])',
+    re.I,
+)
 
 
 def strip_negated_clauses(text: str) -> str:
@@ -275,6 +310,111 @@ def _check_remake_gates(shot: dict, combined: str, mode: str) -> list[dict]:
                 })
         except (TypeError, ValueError):
             pass
+
+    return findings
+
+
+def _normalize_list(value) -> list[str]:
+    if not value:
+        return []
+    if isinstance(value, str):
+        return [x.strip() for x in value.split(",") if x.strip()]
+    if isinstance(value, (list, tuple)):
+        return [str(x).strip() for x in value if str(x).strip()]
+    return []
+
+
+def _check_flow_gates(shot: dict, combined: str, mode: str) -> list[dict]:
+    if mode not in FLOW_MODES:
+        return []
+    findings: list[dict] = []
+
+    # F1. Age words & minor phrasing trigger Flow safety refusals
+    m_age = FLOW_AGE_OR_MINOR_RE.search(combined)
+    if m_age:
+        findings.append({
+            "code": "flow_age_or_minor_term",
+            "severity": "error",
+            "message": (
+                f"Flow prompt contains age/minor term '{m_age.group(0)}' that triggers safety refusals; "
+                "use age-neutral character or relational nouns instead."
+            ),
+        })
+
+    # F2. Character entities on flow-i2v (i2v rejects referenceEntities by design)
+    entities = _normalize_list(shot.get("character_entities"))
+    if mode == "flow-i2v" and entities:
+        findings.append({
+            "code": "flow_i2v_entity_forbidden",
+            "severity": "error",
+            "message": (
+                f"Flow i2v does not support character entities ({', '.join(entities)}); "
+                "bake identity into the start frame or switch to flow-r2v."
+            ),
+        })
+
+    # F3. At most one face-bearing reference per Flow generation
+    raw_face_n = shot.get("face_ref_count")
+    try:
+        face_n = max(0, int(raw_face_n)) if raw_face_n is not None else 0
+    except (TypeError, ValueError):
+        face_n = 0
+    total_faces = len(entities) + face_n
+    if total_faces > 1:
+        findings.append({
+            "code": "flow_multi_face_ref",
+            "severity": "error",
+            "message": (
+                f"Flow allows at most 1 face-bearing reference per generation (got {total_faces}); "
+                "assign @Character to the focal actor and carry others in prose."
+            ),
+        })
+
+    # F4. Per-model reference cap (entities count against the same pool as image refs)
+    flow_model = str(shot.get("flow_model") or "").strip().lower()
+    if flow_model in FLOW_MODEL_REF_CAPS:
+        cap = FLOW_MODEL_REF_CAPS[flow_model]
+        ref_count = shot.get("ref_count")
+        if ref_count is None:
+            ref_count = len(_normalize_list(shot.get("refs")))
+        try:
+            ref_n = max(0, int(ref_count))
+        except (TypeError, ValueError):
+            ref_n = 0
+        total_refs = ref_n + len(entities)
+        if total_refs > cap:
+            findings.append({
+                "code": "flow_ref_cap_exceeded",
+                "severity": "error",
+                "message": (
+                    f"Flow model '{flow_model}' accepts at most {cap} references (images + entities), "
+                    f"but shot declares {total_refs}."
+                ),
+            })
+
+    # F5. Film stock / format border warning
+    m_stock = FLOW_FILM_STOCK_BORDER_RE.search(strip_negated_clauses(combined))
+    if m_stock:
+        findings.append({
+            "code": "flow_film_stock_border_risk",
+            "severity": "warning",
+            "message": (
+                f"Flow prompt mentions film format/stock '{m_stock.group(0)}' which can render "
+                "sprocket-hole black borders; describe optical effects ('full-frame 16:9 edge to edge, shallow depth of field') instead."
+            ),
+        })
+
+    # F6. Quoted dialogue warning (can render literal subtitles)
+    m_quote = FLOW_DIALOGUE_QUOTES_RE.search(combined)
+    if m_quote:
+        findings.append({
+            "code": "flow_dialogue_quotes_risk",
+            "severity": "warning",
+            "message": (
+                "Flow prompt wraps dialogue in double quotes, which may render literal on-screen text; "
+                "use a colon without quotes (e.g. 'A speaker says: ...')."
+            ),
+        })
 
     return findings
 
@@ -406,8 +546,10 @@ def lint_shot_prompt(
     if no_speech is None:
         if mode == "keyframe":
             no_speech = False
+        elif mode in ("r2v-dialogue", *FLOW_MODES):
+            no_speech = bool(SPEECH_DENY_RE.search(f"{audio} {voice} {combined}"))
         else:
-            no_speech = mode != "r2v-dialogue" or bool(SPEECH_DENY_RE.search(f"{audio} {voice} {combined}"))
+            no_speech = True
     if no_speech:
         vocal_scope = " ".join(p for p in (start, action, audio, voice) if p) or combined
         vocal_clean = strip_negated_clauses(vocal_scope)
@@ -448,7 +590,7 @@ def lint_shot_prompt(
         })
 
     # 8. Cinematography & optical quality warnings
-    if mode in ("keyframe", "t2v"):
+    if mode in ("keyframe", "t2v", "flow-t2v"):
         if VAGUE_STYLE_BUZZ_RE.search(combined) and not CONCRETE_OPTICS_OR_LIGHT_RE.search(combined):
             findings.append({
                 "code": "vague_style_without_optics",
@@ -464,7 +606,7 @@ def lint_shot_prompt(
             "message": "Close-up/portrait shot uses an ultra-wide lens that distorts faces; switch to 35mm, 50mm or 85mm.",
         })
 
-    if mode in ("i2v-still", "i2v-action", "i2v-continuous", "t2v", "r2v-dialogue", "omni-ref"):
+    if mode in ("i2v-still", "i2v-action", "i2v-continuous", "t2v", "r2v-dialogue", "omni-ref", *FLOW_MODES):
         has_move = cam_move or act_move or (not camera and bool(CAM_MOVE_RE.search(optics_clean)))
         if has_move and STATIC_COMPOSITION_LOCK_RE.search(strip_negated_clauses(f"{start} {raw_prompt}")):
             findings.append({
@@ -502,7 +644,7 @@ def lint_shot_prompt(
             })
 
     # 9b. Single-image I2V high-risk 360-orbit / whip-pan / morph-prone handheld props
-    if mode in ("i2v-still", "i2v-action", "i2v-continuous"):
+    if mode in ("i2v-still", "i2v-action", "i2v-continuous", "flow-i2v"):
         i2v_scope = strip_negated_clauses(" ".join(p for p in (camera, action, raw_prompt) if p) or combined)
         mo = I2V_ORBIT_OR_MORPH_PROP_RE.search(i2v_scope)
         if mo:
@@ -517,6 +659,9 @@ def lint_shot_prompt(
 
     # 10-12. Remake & multi-reference omni-ref gates (source brand leak, @imageN alignment, segment duration)
     findings.extend(_check_remake_gates(shot, raw_prompt or combined, mode))
+
+    # 12b. Google Flow (Omni 1.2 / Veo 3.1) specific gates
+    findings.extend(_check_flow_gates(shot, raw_prompt or combined, mode))
 
     # 13. Word budget warning
     limit = max_words if max_words is not None else DEFAULT_MAX_WORDS.get(mode, 120)

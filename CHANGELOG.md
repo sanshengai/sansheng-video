@@ -2,6 +2,15 @@
 
 ## [未发布]
 
+新增 Google Flow（Gemini Omni 1.2 Flash / Veo 3.1 Lite）视频生成通道适配、3 档编译器配置与 6 项确定性提示词机检闸门，同时沉淀单会话常驻驱动、零积分超时回捞、首帧同名冲突防范与原生英文对白实测经验；所有既有模型通道与命令完全向后兼容。
+
+**新增**
+- **Google Flow 入口适配与实操手册（`references/flow-handoff.md`）**：系统梳理 `Frames`（I2V）与 `Ingredients`（R2V）两种入口的能力边界、单人脸参考上限、角色实体锁脸不锁衣对策、3 积分/秒 720p 省额与本地 `lanczos + unsharp`＋1 秒关键帧（`-g 30`）升采样方案、Blender 3D 空间骨架＋Omni 质感升华协作路线，以及单会话常驻后台 Chrome、唯一首帧文件名、提交超时零积分回捞与单账号频控冷静边界。
+- **Flow 编译器档位与 6 项提示词硬拦截（`scripts/assemble_shot_requests.py`、`scripts/lint_video_prompt.py`）**：新增 `flow-i2v` / `flow-r2v` / `flow-t2v` 三个编译与检查模式，在发送前确定性拦截年龄/未成年人高频触发词（`flow_age_or_minor_term`）、I2V 误传 `@Character` 实体（`flow_i2v_entity_forbidden`）、单镜超 1 张含人脸参考（`flow_multi_face_ref`）、超模型参考图上限（`flow_ref_cap_exceeded`）、易画胶片齿孔黑边的格式词（`flow_film_stock_border_risk`）与易触发画面硬印乱码字幕的双引号对白（`flow_dialogue_quotes_risk`），附完整正反例、空输入与变异单测。
+
+**改进**
+- **路由与通用契约衔接（`SKILL.md`、`references/generated-shots.md`、`references/shot-request-template.md`、`references/sources.md`）**：在生成视频总表与入口路由中接入 Google Flow 通道、可选开源自动化工具声明（`gflow-cli` / `flow-mcp`，MIT，未启用时主线零感知）与来源致谢。
+
 ## [2.13.0] -- 2026-12-09
 
 新增可选的「HyperFrames 品牌外壳 × ManimGX 中央数学舞台」数理化混血双引擎工作流与离线 KaTeX 公式字幕工具链，兼顾出版级矢量公式变形、3D 立体几何、自有品牌与无边框高亮字幕及自动防碰撞门禁；既有纯 HyperFrames 路线与全部命令完全向后兼容。

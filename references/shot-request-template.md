@@ -1,6 +1,6 @@
 # 镜头请求契约：发给视频生成器的固定结构
 
-用于逐镜生成的视频（Muse、Seedance、Kling、Veo、Sora、Grok 等任何入口）：一条约 4～15 秒的镜头请求由哪几层数据组成、首帧与视频如何分工、按什么顺序写、各入口在哪里允许不同。整条流程见 [生成镜头](generated-shots.md)；摄影语法、风格模块与审美诊断见 [电影感与视听设计](generated-audiovisual.md)；Muse 入口实测见 [Muse 交接](muse-handoff.md)。
+用于逐镜生成的视频（Muse、Google Flow Omni 1.2 / Veo、Seedance、Kling、Sora、Grok 等任何入口）：一条约 4～15 秒的镜头请求由哪几层数据组成、首帧与视频如何分工、按什么顺序写、各入口在哪里允许不同。整条流程见 [生成镜头](generated-shots.md)；摄影语法、风格模块与审美诊断见 [电影感与视听设计](generated-audiovisual.md)；入口适配卡见 [Muse 交接](muse-handoff.md) 与 [Google Flow 交接](flow-handoff.md)。
 
 核心原则：
 1. **镜头请求是控制文件，不是创作散文；分镜台账（IR）与发给模型的编译提示词必须拆开**。台账给导演和剪辑留完整信息（含 `STYLE / WORLD / CUTS TO / 完整人物档案`），编译输出层按目标入口与镜头类型裁掉冗余。
@@ -18,7 +18,7 @@
 | **2. I2V 活照片（Still）** | 人物保持姿势、帝王群臣、室内静态密谈、纯慢推/固定展示 | `--profile muse-i2v-still` | 人物与构图锁死不动，只放开 2–3 样环境微动白名单，防模型自己加转身或路人 |
 | **3. I2V 连续平稳运动（推荐默认）** | 多数叙事镜头与航拍：第 1 帧起持续 7 秒可见、匀缓运动 | `--profile muse-i2v-continuous` | **实测优选**：消除“第 4 秒后僵停”的呆滞感，构图随单向运镜自然变化，光线与场景恒定 |
 | **4. I2V 停稳单动作（Action）** | 需要前段做完动作、后段完全定格给剪辑硬切或叠加文字的镜头 | `--profile muse-i2v-action` | 提前到 `0–4s` 完成主动作，`4–10s` 保持第 4 秒终态构图 |
-| **5. T2V / 多参考有声** | 无首帧情境再现（`muse-t2v`）；多参考角色对白（`grok-r2v` 等） | `--profile muse-t2v` / `--profile grok-r2v` | T2V 保留 `STYLE(去构图) + WORLD`；`grok-r2v` 禁用 `slow` 词，对白后留约 1 秒自然表情余量 |
+| **5. T2V / 多参考有声 / Google Flow** | 无首帧情境再现（`muse-t2v` / `flow-t2v`）；多参考角色对白（`grok-r2v` / `flow-r2v`）；首尾帧插值（`flow-i2v`） | `--profile muse-t2v` / `grok-r2v` / `flow-i2v` / `flow-r2v` / `flow-t2v` | `grok-r2v` 禁用 `slow` 词；`flow-*` 自动校验无年龄词、单人脸参考上限、模型参考上限、胶片齿孔词与对白引号 |
 
 ## 一、三层数据拼成一条请求
 
@@ -75,6 +75,7 @@
 |---|---|---|
 | **单图 I2V + 对话代理** | **Muse 网页**（卡：[Muse 交接](muse-handoff.md#适配卡)） | 经对话代理，必须逐镜完整携带精简规则（65–120 词）；只传 1 张本镜首帧图；10 秒取前 6–7 秒；支持连续 7 秒平稳运动或活照片慢推 |
 | **多参考 + 单段多镜（全能参考）** | **Seedance 2.0/2.5 / Kling / MiniMax H3 / MAGI-2**（卡：[参考片复刻与局部元素替换 §四](remake-swap.md#四全能参考入口适配卡8-项实测口径)） | 支持深度/动作参考视频 + 多图主体参考，按序显式编号 `@image1..@imageN`；**单段内切镜必须写明 `Hard cut / 硬切` + 景别**（禁写“转到/来到”防模型做成连镜摇移）；可用 `--profile omni-ref` 或 `compile_remake_plan.py` 编译并校验 `@imageN` 对齐与源品牌词隔离 |
+| **Google Flow（Frames / Ingredients）** | **Google Flow（Omni 1.2 Flash / Veo 3.1 Lite）**（卡：[Google Flow 交接](flow-handoff.md#一适配卡8-项核心事实)） | `omni-1.2` 原生 3–15s、最多 7 参考；`Frames`（`flow-i2v`）支持首尾帧但不收 `@Character`；`Ingredients`（`flow-r2v`）挂 1 个 `@Character`＋环境/道具板，单次至多 1 张人脸参考；严禁年龄/未成年词、忌 `35mm/IMAX` 齿孔词与对白双引号；720p→1080p 免费超分 |
 | **物理模拟与光学敏感** | **Veo 3.1 / Sora 2 / Luma Ray 2 / Wan 2.2**（按需补卡） | 对摄影机/焦段/色温专业词（`50mm f/2.0, 3200K key`）和物理力源因果高度敏感；用明确时间拍点（`0–2s / 2–6s`）控节奏；Veo 前置权重明显，先写景别与主体 |
 | **直连多参考有声对话** | **Grok 等直连 R2V**（由使用项目维护适配卡） | 可多参考带对白与声线；实测禁用 `slow` 类运动暗示，改写正常速度具体动作，对白末尾留 ~1s 自然表情余量 |
 
@@ -123,7 +124,7 @@ python3 scripts/lint_video_prompt.py <镜头表或文本> --mode i2v-continuous
 python3 scripts/audit_clip_stability.py <原片.mp4或指标.json> --min-duration 6.0 --locked-still
 ```
 
-可用 `--profile`：`keyframe`、`muse-i2v-continuous`、`muse-i2v-still`、`muse-i2v-action`、`muse-t2v`、`grok-r2v`、`omni-ref`、`legacy`（默认，兼容旧 15 段全量台账）。
+可用 `--profile`：`keyframe`、`muse-i2v-continuous`、`muse-i2v-still`、`muse-i2v-action`、`muse-t2v`、`grok-r2v`、`omni-ref`、`flow-i2v`、`flow-r2v`、`flow-t2v`、`legacy`（默认，兼容旧 15 段全量台账）。
 
 **结构化 `locks.style` 示例**（兼容旧字符串）：
 ```json

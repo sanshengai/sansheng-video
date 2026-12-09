@@ -22,7 +22,10 @@ SHOT_FIELDS = ("id", "segment", "first_frame", "action", "camera", "ambient", "e
                "ambience", "foley")
 WINDOWS = ("0-3s", "3-7s", "7-10s")
 MUSIC_NONE = "none (no background music; the score is added in post)"
-PROFILES = ("legacy", "keyframe", "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous", "muse-t2v", "grok-r2v", "omni-ref")
+PROFILES = (
+    "legacy", "keyframe", "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous",
+    "muse-t2v", "grok-r2v", "omni-ref", "flow-i2v", "flow-r2v", "flow-t2v",
+)
 _GROK_SLOW_RE = re.compile(r"\bslow(?:ly|er|est|ing)?\b", re.I)
 STYLE_KEYFRAME_ORDER = ("anchor", "light", "color", "texture", "composition", "mood")
 STYLE_VIDEO_ORDER = ("anchor", "light", "color", "texture", "motion", "mood")
@@ -57,7 +60,7 @@ def load(path, profile="legacy"):
         if profile == "legacy":
             if locks.get("native_music") and not shot.get("music_dynamic"):
                 missing.append("music_dynamic")
-        elif profile not in ("muse-i2v-still", "muse-i2v-continuous", "keyframe") and not shot.get("action"):
+        elif profile not in ("muse-i2v-still", "muse-i2v-continuous", "flow-i2v", "keyframe") and not shot.get("action"):
             missing.append("action")
         if missing:
             raise ValueError(f"{shot.get('id', '?')} 缺字段：{', '.join(missing)}")
@@ -144,6 +147,27 @@ def _audio_line(shot):
 
 def _guard_line(shot):
     base = "Single continuous shot with no cuts; no readable writing anywhere; held props stay in hand"
+    extra = (shot.get("guard") or "").strip().rstrip(".")
+    return f"Guard: {base}" + (f"; {extra}." if extra else ".")
+
+
+def _flow_audio_line(shot):
+    amb = (shot.get("ambience") or "quiet room tone").strip().rstrip(".")
+    foley = (shot.get("foley") or "none").strip().rstrip(".")
+    dialogue = (shot.get("dialogue") or "").strip()
+    parts = [amb]
+    if foley and foley.lower() != "none":
+        parts.append(foley)
+    if dialogue:
+        parts.append(f"Dialogue: {dialogue.rstrip('.')}")
+        parts.append("no background music")
+    else:
+        parts.append("no music, no speech, no human vocalizations")
+    return "Audio: " + "; ".join(parts) + "."
+
+
+def _flow_guard_line(shot):
+    base = "Full-frame edge to edge with no borders, captions, logos or watermark; single continuous shot with no cuts"
     extra = (shot.get("guard") or "").strip().rstrip(".")
     return f"Guard: {base}" + (f"; {extra}." if extra else ".")
 
@@ -287,6 +311,69 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
         lines.append(_audio_line(shot))
         return "\n".join(line for line in lines if line.strip())
 
+    if profile == "flow-i2v":
+        end_frame = (shot.get("end_frame") or "").strip()
+        lock_parts = ["Start frame locked as frame 1"]
+        if end_frame:
+            lock_parts.append(f"end frame locked to {end_frame}")
+        lock_parts.append("keep scene, subjects and lighting consistent")
+        if pos:
+            lock_parts.append(pos)
+        if char_anchors:
+            lock_parts.append(char_anchors)
+        lock_parts.append(count_end.rstrip("."))
+        lines = [
+            "Ref Lock: " + "; ".join(lock_parts) + ".",
+            f"Camera: {sentence(shot['camera'])}",
+        ]
+        if shot.get("action"):
+            main, tail = _format_action_windows(shot)
+            lines.append(f"Action: {main}. {tail}.")
+        else:
+            lines.append("Action: Continuous steady progression from frame 1 while subjects and scene remain consistent.")
+        lines.append(f"Ambient: {sentence(shot['ambient'])}")
+        lines.append(_flow_guard_line(shot))
+        lines.append(_flow_audio_line(shot))
+        return "\n".join(line for line in lines if line.strip())
+
+    if profile == "flow-r2v":
+        main, tail = _format_action_windows(shot)
+        refs = locks.get("refs", {})
+        entities = shot.get("character_entities") or []
+        if isinstance(entities, str):
+            entities = [x.strip() for x in entities.split(",") if x.strip()]
+        lines = []
+        if entities:
+            ent_tags = ", ".join(e if e.startswith("@") else f"@{e}" for e in entities)
+            lines.append(f"Character Entity: {ent_tags}.")
+        if shot.get("refs"):
+            lines.append("Image Refs: " + "; ".join(
+                f"{r} ({refs[r]['use']})" for r in shot["refs"]) + ".")
+        if shot.get("first_frame"):
+            lines.append(f"Scene: {sentence(shot['first_frame'])}")
+        if char_anchors:
+            lines.append(f"Subjects & Wardrobe: {char_anchors}.")
+        lines.append(f"Camera: {sentence(shot['camera'])}")
+        lines.append(f"Action: {main}. {tail}.")
+        lines.append(f"Ambient: {sentence(shot['ambient'])}")
+        lines.append(_flow_guard_line(shot))
+        lines.append(_flow_audio_line(shot))
+        return "\n".join(line for line in lines if line.strip())
+
+    if profile == "flow-t2v":
+        main, tail = _format_action_windows(shot)
+        style_txt = format_style(locks["style"][style], for_video=True)
+        lines = [
+            f"Shot & Style: {sentence(style_txt)} {sentence(locks['worlds'][world])}",
+            f"Scene: {sentence(shot.get('first_frame') or '')}" + (f" {char_anchors}." if char_anchors else ""),
+            f"Camera: {sentence(shot['camera'])}",
+            f"Action: {main}. {tail}.",
+            f"Ambient: {sentence(shot['ambient'])}",
+            _flow_guard_line(shot),
+            _flow_audio_line(shot),
+        ]
+        return "\n".join(line for line in lines if line.strip())
+
     # grok-r2v
     main, tail = _format_action_windows(shot)
     for field_name, val in (("camera", shot["camera"]), ("action", main), ("end_state", tail)):
@@ -328,6 +415,9 @@ def _lint_mode_for(profile):
         "muse-t2v": "t2v",
         "grok-r2v": "r2v-dialogue",
         "omni-ref": "omni-ref",
+        "flow-i2v": "flow-i2v",
+        "flow-r2v": "flow-r2v",
+        "flow-t2v": "flow-t2v",
     }[profile]
 
 
@@ -336,7 +426,7 @@ def shot_dict_for_lint(shot, locks, segments, style="default", profile="legacy")
     main, tail = _format_action_windows(shot)
     compiled = compile_request(shot, locks, segments, style=style, profile=profile)
     start_txt = shot.get("first_frame") or ""
-    if profile in ("legacy", "muse-t2v", "keyframe"):
+    if profile in ("legacy", "muse-t2v", "flow-t2v", "keyframe"):
         start_txt = f"{locks['worlds'][world]} {start_txt}".strip()
     if profile == "keyframe":
         return {
@@ -349,19 +439,30 @@ def shot_dict_for_lint(shot, locks, segments, style="default", profile="legacy")
             "indoor": shot.get("indoor"),
             "no_speech": False,
         }
+    is_flow = profile in ("flow-i2v", "flow-r2v", "flow-t2v")
+    has_dialogue = bool((shot.get("dialogue") or "").strip())
     out = {
         "id": shot["id"],
         "raw_prompt": compiled,
         "start": start_txt,
-        "light": shot.get("light") or (locks["worlds"][world] if profile == "muse-t2v" else ""),
+        "light": shot.get("light") or (locks["worlds"][world] if profile in ("muse-t2v", "flow-t2v") else ""),
         "camera": shot["camera"],
         "action": f"{main} {tail}".strip() if profile != "muse-i2v-still" else "hold exact start pose, mouths closed",
         "ambient": shot["ambient"],
         "guard": shot.get("guard") or "",
-        "audio": _audio_line(shot) if profile != "grok-r2v" else (shot.get("ambience") or ""),
+        "audio": _flow_audio_line(shot) if is_flow else (_audio_line(shot) if profile != "grok-r2v" else (shot.get("ambience") or "")),
         "indoor": shot.get("indoor"),
-        "no_speech": profile != "grok-r2v" or not bool((shot.get("dialogue") or "").strip()),
+        "no_speech": (not has_dialogue) if (profile == "grok-r2v" or is_flow) else True,
     }
+    if is_flow:
+        out["ref_count"] = len(shot.get("refs") or [])
+        if shot.get("character_entities") is not None:
+            out["character_entities"] = shot["character_entities"]
+        if shot.get("face_ref_count") is not None:
+            out["face_ref_count"] = shot["face_ref_count"]
+        flow_model = shot.get("flow_model") or locks.get("flow_model")
+        if flow_model:
+            out["flow_model"] = flow_model
     if profile == "omni-ref":
         out["ref_count"] = len(shot.get("refs") or [])
         if locks.get("forbidden_source_terms") or shot.get("forbidden_source_terms"):

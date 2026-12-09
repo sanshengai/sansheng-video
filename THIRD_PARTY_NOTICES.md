@@ -23,5 +23,6 @@ Adaptations remove upstream application dependencies, expose standalone CLI oper
 - [NumPy](https://numpy.org/) (BSD-3-Clause) and [Pillow](https://python-pillow.org/) (MIT-CMU); delivery QA only, not bundled.
 - [ManimGX](https://github.com/academa-labs/manimgx), optional STEM hybrid stage runtime (source MIT; prebuilt native wheels include x264 under GPL-3.0-or-later; rendered MP4 outputs carry no copyleft restriction). User-installed into an isolated Python 3.13+ venv when using STEM sub-route B2; not bundled.
 - [KaTeX](https://github.com/KaTeX/KaTeX), MIT; optional project-local offline formula renderer for HTML shells and subtitles; not bundled.
+- [gflow-cli](https://github.com/ffroliva/gflow-cli) and [flow-mcp](https://github.com/ByteLandTechnology/flow-mcp), MIT; optional user-installed local automation tools for personal Google Flow web sessions (`references/flow-handoff.md`); not bundled and silent when unused.
 
 Fonts, music, footage and generated assets must carry their own usage rights. Research credits for method-only references are in references/sources.md; the selected Motion Prompt example code and a Lemo reference catalog are distributed with their notices; upstream example media and full production installers are not bundled.

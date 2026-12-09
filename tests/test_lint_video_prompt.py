@@ -318,5 +318,88 @@ def test_locked_still_cavity_hardware_and_i2v_orbit_morph_checks():
         assert "i2v_orbit_or_morph_prop" not in {x["code"] for x in lvp.lint_shot_prompt(risky_i2v, mode="i2v-continuous")}
 
 
+def test_flow_gates_reject_violations_allow_clean_handle_empty_and_mutate():
+    # Empty input must not crash or emit false positives
+    for m in ("flow-i2v", "flow-r2v", "flow-t2v"):
+        assert lvp.lint_shot_prompt({}, mode=m) == []
+        assert lvp.lint_shot_prompt({"raw_prompt": "   "}, mode=m) == []
+
+    # Clean flow-r2v with 1 character entity, colon dialogue, and optical description passes with 0 issues
+    clean_r2v = {
+        "id": "F01",
+        "raw_prompt": (
+            "Character Entity: @Mina. Image Refs: lab_wide (room geometry). "
+            "Scene: Bright sunlit studio bench with glass prism on left. "
+            "Subjects & Wardrobe: Mina in plain navy cardigan, calm posture. "
+            "Camera: Full-frame 16:9 edge to edge, shallow depth of field, gentle steady push-in. "
+            "Action: Mina tilts the prism gently toward the beam. "
+            "Audio: Soft room tone; Mina says: Watch the spectrum split cleanly; no background music."
+        ),
+        "character_entities": ["Mina"],
+        "refs": ["lab_wide"],
+        "flow_model": "omni-1.2",
+    }
+    assert lvp.lint_shot_prompt(clean_r2v, mode="flow-r2v") == []
+
+    # 1. Age / minor term is rejected (both English and Chinese)
+    bad_age_en = dict(clean_r2v, raw_prompt="A 13-year-old middle school student enters the hallway.")
+    age_issues = lvp.lint_shot_prompt(bad_age_en, mode="flow-r2v")
+    assert any(x["code"] == "flow_age_or_minor_term" and x["severity"] == "error" for x in age_issues)
+
+    bad_age_zh = dict(clean_r2v, raw_prompt="一名初中生走进实验室。")
+    assert "flow_age_or_minor_term" in {x["code"] for x in lvp.lint_shot_prompt(bad_age_zh, mode="flow-r2v")}
+
+    # 2. flow-i2v forbids character_entities
+    bad_i2v_ent = {
+        "id": "F02",
+        "raw_prompt": "Start frame locked as frame 1; gentle steady push-in.",
+        "character_entities": ["Mina"],
+    }
+    assert any(
+        x["code"] == "flow_i2v_entity_forbidden" and x["severity"] == "error"
+        for x in lvp.lint_shot_prompt(bad_i2v_ent, mode="flow-i2v")
+    )
+
+    # 3. Multiple face-bearing references rejected
+    bad_faces = dict(clean_r2v, character_entities=["Mina", "Chen"])
+    assert any(
+        x["code"] == "flow_multi_face_ref" and x["severity"] == "error"
+        for x in lvp.lint_shot_prompt(bad_faces, mode="flow-r2v")
+    )
+    bad_mixed_faces = dict(clean_r2v, character_entities=["Mina"], face_ref_count=1)
+    assert "flow_multi_face_ref" in {x["code"] for x in lvp.lint_shot_prompt(bad_mixed_faces, mode="flow-r2v")}
+
+    # 4. Per-model reference cap enforced (veo-lite <= 3, omni-1.2 <= 7, veo-quality == 0)
+    bad_cap_veo = dict(clean_r2v, flow_model="veo-lite", character_entities=["Mina"], refs=["p1", "p2", "p3"])
+    assert any(
+        x["code"] == "flow_ref_cap_exceeded" and x["severity"] == "error"
+        for x in lvp.lint_shot_prompt(bad_cap_veo, mode="flow-r2v")
+    )
+    ok_cap_omni = dict(clean_r2v, flow_model="omni-1.2", character_entities=["Mina"], refs=["p1", "p2", "p3"])
+    assert "flow_ref_cap_exceeded" not in {x["code"] for x in lvp.lint_shot_prompt(ok_cap_omni, mode="flow-r2v")}
+
+    # 5. Film stock border warning & quoted dialogue warning
+    warn_shot = dict(
+        clean_r2v,
+        raw_prompt='Shot on 35mm film grain. Mina says: "Watch the beam bend." Soft room tone.',
+    )
+    warn_codes = {x["code"] for x in lvp.lint_shot_prompt(warn_shot, mode="flow-r2v")}
+    assert "flow_film_stock_border_risk" in warn_codes
+    assert "flow_dialogue_quotes_risk" in warn_codes
+
+    # Non-flow modes must NOT trigger flow-specific rules
+    assert "flow_age_or_minor_term" not in {x["code"] for x in lvp.lint_shot_prompt(bad_age_en, mode="r2v-dialogue")}
+
+    # Mutation proofs: disabling Flow regexes stops catching the defects
+    never = re.compile(r"(?!x)x")
+    with mock.patch.object(lvp, "FLOW_AGE_OR_MINOR_RE", never):
+        assert "flow_age_or_minor_term" not in {x["code"] for x in lvp.lint_shot_prompt(bad_age_en, mode="flow-r2v")}
+    with mock.patch.object(lvp, "FLOW_FILM_STOCK_BORDER_RE", never):
+        assert "flow_film_stock_border_risk" not in {x["code"] for x in lvp.lint_shot_prompt(warn_shot, mode="flow-r2v")}
+    with mock.patch.object(lvp, "FLOW_DIALOGUE_QUOTES_RE", never):
+        assert "flow_dialogue_quotes_risk" not in {x["code"] for x in lvp.lint_shot_prompt(warn_shot, mode="flow-r2v")}
+
+
+
 
 

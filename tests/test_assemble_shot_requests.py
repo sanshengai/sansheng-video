@@ -247,3 +247,78 @@ def test_omni_ref_profile_compiles_depth_video_numbered_refs_and_lints_brand_lea
     assert "source_brand_leak" in {x["code"] for x in leaked_issues}
 
 
+def test_flow_profiles_compile_and_lint_clean_vs_violations():
+    flow_locks = dict(
+        LOCKS,
+        flow_model="omni-1.2",
+        names={"girl": "MINA"},
+        video_characters={"girl": "plain navy cardigan, dark hair"},
+        refs={"room": {"file": "room_wide.png", "use": "environment geometry"}},
+    )
+    s_i2v = shot(
+        id="FL01",
+        first_frame="water droplet floating inside bright lab bay",
+        end_frame="droplet_end.png",
+        camera="Slow steady push-in, full-frame edge to edge",
+        action=["droplet oscillates gently in microgravity"],
+        ambient="soft instrument indicators steady",
+        end_state="droplet centered in frame",
+        ambience="quiet cabin hum",
+        foley="none",
+        characters=[],
+    )
+    compiled_i2v = asr.compile_request(s_i2v, flow_locks, {"field": {"world": "field"}}, profile="flow-i2v")
+    assert "Start frame locked as frame 1; end frame locked to droplet_end.png" in compiled_i2v
+    assert "Full-frame edge to edge" in compiled_i2v
+    assert asr.lint_shot_prompt(
+        asr.shot_dict_for_lint(s_i2v, flow_locks, {"field": {"world": "field"}}, profile="flow-i2v"),
+        mode="flow-i2v",
+    ) == []
+
+    # flow-i2v with character_entities must fail lint
+    bad_i2v = dict(s_i2v, character_entities=["Mina"])
+    bad_codes = {
+        x["code"]
+        for x in asr.lint_shot_prompt(
+            asr.shot_dict_for_lint(bad_i2v, flow_locks, {"field": {"world": "field"}}, profile="flow-i2v"),
+            mode="flow-i2v",
+        )
+    }
+    assert "flow_i2v_entity_forbidden" in bad_codes
+
+    # flow-r2v clean shot with 1 entity + 1 room plate + colon dialogue passes
+    s_r2v = shot(
+        id="FL02",
+        first_frame="bright workshop bench on left, glass window on right",
+        camera="Medium shot, steady tripod hold",
+        action=["MINA raises the glass prism steadily"],
+        ambient="light dust drifting in sunlit air",
+        end_state="prism held steady in beam",
+        ambience="quiet indoor room tone",
+        foley="soft glass touch",
+        dialogue="MINA says: Notice how the angle bends the beam",
+        character_entities=["Mina"],
+        refs=["room"],
+    )
+    compiled_r2v = asr.compile_request(s_r2v, flow_locks, {"field": {"world": "field"}}, profile="flow-r2v")
+    assert "Character Entity: @Mina." in compiled_r2v
+    assert "Image Refs: room (environment geometry)." in compiled_r2v
+    assert "Dialogue: MINA says: Notice how the angle bends the beam" in compiled_r2v
+    assert asr.lint_shot_prompt(
+        asr.shot_dict_for_lint(s_r2v, flow_locks, {"field": {"world": "field"}}, profile="flow-r2v"),
+        mode="flow-r2v",
+    ) == []
+
+    # flow-r2v with minor word must fail lint
+    bad_r2v = dict(s_r2v, first_frame="a 14-year-old middle school student at the bench")
+    r2v_codes = {
+        x["code"]
+        for x in asr.lint_shot_prompt(
+            asr.shot_dict_for_lint(bad_r2v, flow_locks, {"field": {"world": "field"}}, profile="flow-r2v"),
+            mode="flow-r2v",
+        )
+    }
+    assert "flow_age_or_minor_term" in r2v_codes
+
+
+
