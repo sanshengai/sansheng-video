@@ -53,6 +53,31 @@ def longest_cut_free_window(
     return best
 
 
+def probe_video_duration(video_path: Path) -> float | None:
+    """Return actual media duration in seconds via ffprobe, or None if unavailable."""
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        val = float((proc.stdout or "").strip())
+    except ValueError:
+        return None
+    return val if math.isfinite(val) and val > 0 else None
+
+
 def analyze_clip_metrics(
     *,
     lums: list[float],
@@ -61,12 +86,17 @@ def analyze_clip_metrics(
     sample_times_s: list[float] | None = None,
     min_duration_s: float = 5.0,
     cap_s: float = 9.0,
+    actual_duration_s: float | None = None,
     max_lum_drift: float = 4.0,
     locked_still: bool = False,
 ) -> dict:
     """Classify clip usability and recommend a 0.25s-aligned trim window."""
+    if actual_duration_s is not None:
+        effective_cap = max(0.0, min(float(cap_s), float(actual_duration_s)))
+    else:
+        effective_cap = float(cap_s)
     cuts = sorted(float(c) for c in (cuts_s or []) if float(c) > 0)
-    win_s, win_e, win_dur = longest_cut_free_window(cuts, cap_s=cap_s)
+    win_s, win_e, win_dur = longest_cut_free_window(cuts, cap_s=effective_cap)
     if win_dur + 1e-6 < min_duration_s:
         return {
             "status": "AUTO_REJECT_CUT",
@@ -76,7 +106,7 @@ def analyze_clip_metrics(
             "usable_duration": win_dur,
             "reason": (
                 f"Longest cut-free window {win_dur:.2f}s ({win_s:.2f}s--{win_e:.2f}s) "
-                f"is shorter than required {min_duration_s:.2f}s (cuts={cuts})."
+                f"is shorter than required {min_duration_s:.2f}s (cuts={cuts}, cap={effective_cap:.2f}s)."
             ),
         }
 
@@ -94,7 +124,7 @@ def analyze_clip_metrics(
     if sample_times_s and len(sample_times_s) == n:
         times = [float(t) for t in sample_times_s]
     else:
-        span = max(cap_s, 10.0)
+        span = effective_cap if actual_duration_s is not None else max(effective_cap, 10.0)
         times = [round(i * span / max(1, n - 1), 3) for i in range(n)]
 
     def _window_drift(t_start: float, t_end: float) -> tuple[float, float]:
@@ -171,12 +201,24 @@ def analyze_clip_metrics(
     }
 
 
-def sample_video_metrics(video_path: Path, sample_times_s: list[float] | None = None) -> tuple[list[float], list[float], list[float]]:
+def sample_video_metrics(
+    video_path: Path,
+    sample_times_s: list[float] | None = None,
+    *,
+    duration_s: float | None = None,
+) -> tuple[list[float], list[float], list[float]]:
     """Sample grayscale luminance mean and MAE vs first sample using ffmpeg + Pillow/numpy."""
     from PIL import Image
     import numpy as np
 
-    times = sample_times_s or [0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0]
+    if sample_times_s:
+        times = sample_times_s
+    elif duration_s is not None and 0 < duration_s < 9.0:
+        end_t = max(0.0, duration_s - 0.1)
+        steps = 6
+        times = [round(i * end_t / steps, 3) for i in range(steps + 1)]
+    else:
+        times = [0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0]
     lums: list[float] = []
     maes: list[float] = []
     ref_arr = None
@@ -221,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Input not found: {args.input}", file=sys.stderr)
         return 2
 
+    actual_duration_s: float | None = None
     if args.input.suffix.lower() == ".json":
         data = json.loads(args.input.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
@@ -230,8 +273,12 @@ def main(argv: list[str] | None = None) -> int:
         maes = [float(x) for x in (data.get("maes") or [])]
         cuts = [float(x) for x in (data.get("cuts_s") or data.get("scene_changes_seconds") or [])]
         times = data.get("sample_times_s")
+        raw_dur = data.get("duration_s")
+        if raw_dur is not None:
+            actual_duration_s = float(raw_dur)
     else:
-        lums, maes, times = sample_video_metrics(args.input)
+        actual_duration_s = probe_video_duration(args.input)
+        lums, maes, times = sample_video_metrics(args.input, duration_s=actual_duration_s)
         cuts = []
 
     res = analyze_clip_metrics(
@@ -241,9 +288,12 @@ def main(argv: list[str] | None = None) -> int:
         sample_times_s=times,
         min_duration_s=args.min_duration,
         cap_s=args.cap,
+        actual_duration_s=actual_duration_s,
         max_lum_drift=args.max_lum_drift,
         locked_still=args.locked_still,
     )
+    if actual_duration_s is not None:
+        res["actual_duration"] = round(actual_duration_s, 4)
     res["lums"] = lums
     res["maes"] = maes
     if args.as_json:

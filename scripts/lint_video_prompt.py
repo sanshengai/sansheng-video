@@ -17,7 +17,7 @@ DEFAULT_MAX_WORDS: dict[str, int] = {
     "i2v-action": 120,
     "i2v-continuous": 120,
     "t2v": 150,
-    "r2v-dialogue": 150,
+    "r2v-dialogue": 190,
     "omni-ref": 420,
     "flow-i2v": 120,
     "flow-r2v": 150,

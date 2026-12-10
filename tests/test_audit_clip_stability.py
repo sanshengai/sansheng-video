@@ -80,3 +80,43 @@ def test_empty_and_cli_json_roundtrip():
         }), encoding="utf-8")
         r2 = subprocess.run([sys.executable, str(CLI), str(p_bad), "--min-duration", "6.5", "--max-lum-drift", "3.0"], capture_output=True, text=True)
         assert r2.returncode == 1
+
+
+def test_short_clip_clamps_recommended_end_to_actual_duration():
+    # Positive case: 5.042s clip with default cap=9.0 must clamp recommended_end <= 5.042s
+    res = acs.analyze_clip_metrics(
+        lums=[42.0, 42.1, 41.9, 42.0, 42.2],
+        maes=[0.0, 1.1, 1.3, 1.2, 1.4],
+        sample_times_s=[0.0, 1.2, 2.4, 3.6, 4.9],
+        min_duration_s=4.5,
+        cap_s=9.0,
+        actual_duration_s=5.042,
+    )
+    assert res["usable"] is True
+    assert res["recommended_end"] == 5.0
+    assert res["usable_duration"] == 5.0
+
+    # Counterexample: 4.2s clip with default cap=9.0 must be REJECTED when min_duration_s=5.0
+    bad = acs.analyze_clip_metrics(
+        lums=[42.0, 42.0, 42.0, 42.0],
+        maes=[0.0, 0.5, 0.6, 0.7],
+        sample_times_s=[0.0, 1.3, 2.6, 4.0],
+        min_duration_s=5.0,
+        cap_s=9.0,
+        actual_duration_s=4.2,
+    )
+    assert bad["usable"] is False
+    assert bad["status"] == "AUTO_REJECT_CUT"
+    assert bad["recommended_end"] is None
+
+    # Empty / zero-duration edge case must reject cleanly without crashing
+    zero = acs.analyze_clip_metrics(
+        lums=[],
+        maes=[],
+        min_duration_s=1.0,
+        cap_s=9.0,
+        actual_duration_s=0.0,
+    )
+    assert zero["usable"] is False
+    assert zero["usable_duration"] == 0.0
+
