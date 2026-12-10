@@ -329,4 +329,108 @@ def test_flow_profiles_compile_and_lint_clean_vs_violations():
     assert "flow_age_or_minor_term" in r2v_codes
 
 
+def test_per_shot_multi_backend_switching_manifest_and_capability_guard(tmp_path):
+    locks = dict(
+        LOCKS,
+        names={"girl": "MINA"},
+        video_characters={"girl": "plain navy cardigan, dark hair"},
+    )
+    # Mix all 3 backends in ONE episode shots.json: Flow dialogue + Muse silent B-roll + Grok dialogue fallback
+    s_flow = shot(
+        id="M01",
+        seconds=6,
+        backend="flow",
+        first_frame="bright sunlit desk with glass prism",
+        camera="Steady medium shot, full-frame edge to edge",
+        action=["MINA tilts the glass prism gently"],
+        ambient="light dust drifting in sunlit air",
+        end_state="prism held steady",
+        ambience="quiet indoor room tone",
+        foley="soft glass touch",
+        dialogue="MINA says: Notice the angle change",
+        batch="E1",
+    )
+    s_muse = shot(
+        id="M02",
+        seconds=8,
+        profile="muse-i2v-continuous",
+        first_frame="sunlit courtyard trees swaying softly",
+        camera="Steady gentle dolly-in from frame 1",
+        action=["leaves drift across stone path"],
+        ambient="morning breeze stirring leaves",
+        end_state="calm courtyard framing",
+        ambience="soft outdoor breeze",
+        foley="none",
+        characters=[],
+        batch="E1",
+    )
+    s_grok = shot(
+        id="M03",
+        seconds=5,
+        backend="grok",
+        first_frame="MINA standing beside chalkboard",
+        camera="Steady medium close-up, even framing",
+        action=["MINA points cleanly at the diagram"],
+        ambient="quiet classroom air",
+        end_state="arm lowered calmly",
+        ambience="quiet classroom tone",
+        foley="none",
+        dialogue="MINA: Look at the second line.",
+        batch="E1",
+    )
+    p = tmp_path / "mixed.json"
+    p.write_text(
+        json.dumps({"locks": locks, "segments": {"field": {"world": "field", "music": "calm"}}, "shots": [s_flow, s_muse, s_grok]}),
+        encoding="utf-8",
+    )
+    out = tmp_path / "out_mixed"
+    manifest_path = tmp_path / "out_mixed/dispatch.json"
+    sys.argv = [
+        "x", str(p), "--out", str(out), "--profile", "flow-i2v", "--lint", "--manifest-json", str(manifest_path),
+    ]
+    asr.main()
+
+    txt = (out / "E1.txt").read_text(encoding="utf-8")
+    assert "===== M01 (6s) =====" in txt
+    assert "===== M02 (8s) [profile: muse-i2v-continuous] =====" in txt
+    assert "===== M03 (5s) [profile: grok-r2v] =====" in txt
+    assert "Start frame locked as frame 1" in txt
+    assert "Exact start image as frame 1" in txt
+    assert "CAST: EXACTLY 1 CHARACTER" in txt
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert [(r["id"], r["profile"], r["backend_family"], r["has_dialogue"]) for r in manifest] == [
+        ("M01", "flow-i2v", "flow", True),
+        ("M02", "muse-i2v-continuous", "muse", False),
+        ("M03", "grok-r2v", "grok", True),
+    ]
+    assert manifest[0]["expected_output"] == "raw/M01/v1/video.mp4"
+
+    # Empty input check on capability guard
+    assert asr.check_backend_capability({}, "muse-i2v-continuous") == []
+
+    # Counterexample 1: routing a dialogue shot to silent-only Muse backend is blocked by --lint
+    bad_dialogue_muse = dict(s_flow, id="M04", backend="muse")
+    p_bad = tmp_path / "bad_cap.json"
+    p_bad.write_text(
+        json.dumps({"locks": locks, "segments": {"field": {"world": "field", "music": "calm"}}, "shots": [bad_dialogue_muse]}),
+        encoding="utf-8",
+    )
+    sys.argv = ["x", str(p_bad), "--out", str(tmp_path / "out_bad"), "--profile", "flow-i2v", "--lint"]
+    with pytest.raises(SystemExit) as exc:
+        asr.main()
+    assert exc.value.code == 1
+
+    # Counterexample 2: unknown per-shot backend alias raises ValueError on load()
+    bad_alias = dict(s_flow, id="M05", backend="unknown-engine")
+    p_unk = tmp_path / "bad_alias.json"
+    p_unk.write_text(
+        json.dumps({"locks": locks, "segments": {"field": {"world": "field", "music": "calm"}}, "shots": [bad_alias]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="未知编译 profile"):
+        asr.load(p_unk, profile="flow-i2v")
+
+
+
 

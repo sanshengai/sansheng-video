@@ -21,19 +21,19 @@
 1. **两种入口严禁混用**：
    - `Frames`（`--profile flow-i2v`）：传审定首帧（可选尾帧 3–10s 插值），**不支持 `@Character` 实体**；外貌与场景必须提前画进首帧。
    - `Ingredients`（`--profile flow-r2v`）：可挂项目内 `@Character`（最多 7 参考，`veo-lite` ≤3）；**硬限制：单镜最多 1 张含人脸参考**（多实体或实体+人像同传报 HTTP 400），且**先选模型再挂参考**（后切模型会清空附件）。角色实体**只锁脸不锁衣**，每镜须逐字重复纯色无印花服装锚点。
-2. **计费与 1080p 升采样实测**：
+2. **计费、升采样与 24fps 容器尾差**：
    - `omni-1.2` 720p 前 10 秒 **3 积分/秒**，11–15 秒跳至 **6 积分/秒**（优先控制在 ≤10s）。
    - UI 自动化模式下服务端 `1080p` 超分偶发长时间卡滞无返回；批量产线推荐直出 `720p`，在本地用 FFmpeg `scale=1920:1080:flags=lanczos,unsharp=5:5:0.55` 升采样。关键帧参数：**保持原生 24fps 交付时加 `-g 24 -keyint_min 24`；转为 30fps 进 HyperFrames 合成时加 `-r 30 -g 30 -keyint_min 30`**（对齐 1 秒关键帧，避免 seek 卡顿）。
-3. **提示词硬禁用与防误拦**：
-   - **严禁年龄与未成年人词**（`13-year-old`、`middle school`、`junior high`、`teenager`、`child`、`minor` 等，由 `lint_video_prompt.py` 阻断）。风格化/二次元运动服角色若仍偶发 `PUBLIC_ERROR_MINOR` 误拦，在首句显式标注 `2D cel-shaded anime animation of young adult ...`。
-   - **禁写胶片画幅/颗粒词**（`35mm film`、`16mm`、`IMAX`、`film grain`、`sprocket` 易在画面边缘画出带齿孔黑边）；光学焦段（如 `35mm lens`、`shallow depth of field, full-frame 16:9 edge to edge`）可正常使用。
-   - **对白禁双引号**：用冒号 `Speaker (voice timbre) says: ...` 防画面硬印乱码字幕；语速控在 **≤ 2.5 英文词/秒**，实测逐词召回可达 95%+ 且静镜零误声。
-4. **本机自动化铁律（macOS / Playwright 实测）**：
-   - **单会话常驻**：严禁在循环里反复启停子进程（反复开关 Chrome 既抢焦点又增风控）；必须复用单次 `async with FlowApiClient(...)` 持久会话，在可见浏览器 UI 模式（`ui_automation` + `headed`，可移至屏幕外）下整批跑完统一关一次。不做无头反检测补丁，不自动求解 CAPTCHA；遇验证立即停下交用户本人操作。
-   - **macOS 钥匙串注意**：Playwright 以 `--password-store=basic`（`--use-mock-keychain`）封存 Cookie；人工打开同一 profile 目录排障时须附带 `--use-mock-keychain`，否则会误显未登录。
-   - **全局唯一首帧文件名**：同项目内多次上传重名文件（如 `frame-v1.png`）易触发 `UiSelectorDriftError: Start chip did not bind`；每镜及每次返工前必复制为唯一文件名（`S04-v1.png` / `S04-v2.png`）。
-   - **提交超时零积分回捞**：遇 `TransportTimeoutError` 但日志已见提交 RPC（如 `eb1hJf` / `jwpduf`）时，**严禁盲目重提**（会双倍扣费）；先拉项目 `Zzl0ze` 列表按上传首帧 `media_id` 定位已完成记录并免积分直接下载。
-   - **单账号频控上限**：保持 45–120s 随机间隔并设 `--max-credits` 硬上限；单号连续超 **~25–30 镜/小时** 易触发 `PUBLIC_ERROR_UNUSUAL_ACTIVITY`（gRPC 7 / HTTP 403，不扣积分），须**立刻硬中止**冷静 30–60 分钟或切换备用独立 profile。
+   - **音视频容器尾差防越界**：Flow 导出 MP4 的视频流为精确整秒（如 `5.000s`），而 AAC 音轨容器常多出 `0.03–0.04s`；尾帧提取与裁剪出点须锁定 `edit_out_s <= video_duration - 0.12`（4/5/6/7s 片取 `3.88 / 4.88 / 5.88 / 6.88s`），避免 FFmpeg 按容器时长 seek 越过最后一帧视频导致截帧失败。
+3. **提示词硬禁用、防误拦与防脑补**：
+   - **严禁年龄与未成年人词**（`13-year-old`、`middle school`、`junior high`、`teenager`、`child`、`minor` 等，由 `lint_video_prompt.py` 阻断）。次级误拦诱因：`bare` 搭配肢体词（如 `bare wrist`）及校园/运动服语境下重复写 `girl`/`boy` 同样易触发 `PUBLIC_ERROR_MINOR`（不扣积分但打断波次），改写 `empty wrist`、`classmate`、`runner`、`young adult`，必要时在首句标 `2D cel-shaded anime animation of young adult ...`。
+   - **禁写胶片画幅/颗粒词与字面比喻特效词**：`35mm film`、`16mm`、`IMAX`、`film grain`、`sprocket` 易画出齿孔黑边（光学焦段如 `35mm lens`、`full-frame 16:9 edge to edge` 可用）；`rainbow arc`、`glowing trail`、`sparkling aura` 等比喻词会让模型在写实/日常画面里画出真实彩虹拖尾，应改写纯几何轨迹；**禁写缺席道具的“空气表演词”**（如 `mimes kneading dough` 会让模型凭空变出真实面团）。
+   - **对白禁双引号与静镜 Whisper 幻觉甄别**：用冒号 `Speaker (voice timbre) says: ...` 防硬印乱码字幕；语速控在 **≤ 2.5 英文词/秒**（实测逐词召回 95%+）。Flow 静镜带轻度 `-28..-45 dB` 环境底噪，离线 Whisper 偶发低置信度静音幻觉（如 `"Thanks for watching!"`，`no_speech_prob > 0.6` 且首词概率 `< 0.02`），自动化核查应结合置信度区分真误声与静音幻觉。
+4. **本机自动化、长会话与多账号风控铁律**：
+   - **单会话常驻 + 上传漂移自愈**：严禁在循环里逐镜开关浏览器（既抢焦点又增风控）；必须复用单次 `async with FlowApiClient(...)` 持久会话（可移至屏幕外或在独立辅机执行），不做无头反检测补丁，不自动求解 CAPTCHA。单 Chrome 会话连续上传 **~10–12 镜**后偶发 `UiSelectorDriftError: upload entry opened no file chooser within 8s`（0 积分），批跑器应在单会话达软上限或命中该漂移时**干净重启一次会话并继续剩余队列**。
+   - **首次上传确认与 macOS 钥匙串**：每个新 profile 首次上传图片前需由用户本人点击一次版权确认弹窗（一次性写入 profile，0 积分）。Playwright 以 `--password-store=basic`（`--use-mock-keychain`）封存 Cookie；macOS 人工打开同一 profile 目录排障须附带 `--use-mock-keychain`，否则误显未登录。
+   - **全局唯一首帧文件名与零积分回捞**：同项目重名上传（如多次 `frame-v1.png`）易致 `Start chip did not bind`，每镜与每次返工必使用全局唯一文件名；遇 `TransportTimeoutError` 且日志已见提交 RPC（`eb1hJf` / `jwpduf`）严禁盲重提，先查项目 `Zzl0ze` 列表按首帧 `media_id` 免积分回捞。
+   - **频控与独立住宅出口隔离**：保持 60–105s 随机间隔与 `--max-credits` 硬上限；单号连续逼近 **~20–25 镜/小时** 软上限时可在同一常驻会话内静默等到最早槽位滑出；一旦触发 `PUBLIC_ERROR_UNUSUAL_ACTIVITY`（gRPC 7 / HTTP 403，不扣积分），须**立刻硬中止**冷静 45–60 分钟或切备用号。**多账号并发严禁共用同一出口 IP**（交错提交压缩 IP 级间隔会连坐低权重号触 WAF；若被迫共用，跨号至少间隔 ≥95s；首选为不同账号绑定各自独立住宅代理端口，勿走数据中心机房 IP）。
 5. **进阶空间控制（可选）**：复杂 3D 建筑/穿行运镜易漂移时，可先用 Blender 渲染准确比例与镜头轨迹的粗模/关键帧序列，再喂给 `omni-1.2` 做实拍光影与环境音升华（骨归 3D、肉归视频模型）。
 
 ---

@@ -406,6 +406,56 @@ def test_flow_gates_reject_violations_allow_clean_handle_empty_and_mutate():
         assert "flow_dialogue_quotes_risk" not in {x["code"] for x in lvp.lint_shot_prompt(warn_shot, mode="flow-r2v")}
 
 
+def test_flow_secondary_minor_and_literal_fx_warnings_with_mutations():
+    # Empty & clean neutral anime/realistic prompts produce zero warnings
+    assert lvp.lint_shot_prompt({}, mode="flow-i2v") == []
+    clean = {
+        "id": "F10",
+        "raw_prompt": (
+            "Start frame locked as frame 1; 2D cel-shaded anime animation of young adult classmates on a sunny field. "
+            "The runner raises an empty left wrist with no watch; the soccer ball flies in a clean high parabolic trajectory "
+            "through plain clear sky. Audio: light outdoor breeze only; no music, no speech."
+        ),
+    }
+    assert lvp.lint_shot_prompt(clean, mode="flow-i2v") == []
+
+    # F7a: "bare wrist" triggers flow_minor_false_positive_risk
+    bad_bare = dict(clean, raw_prompt="Start frame locked as frame 1. The runner holds up a bare left wrist in bright sunlight.")
+    assert any(
+        x["code"] == "flow_minor_false_positive_risk" and x["severity"] == "warning"
+        for x in lvp.lint_shot_prompt(bad_bare, mode="flow-i2v")
+    )
+
+    # F7b: repeated "girl"/"boy" or single "girl" paired with school/uniform/tracksuit triggers warning
+    bad_pair = dict(clean, raw_prompt="Start frame locked as frame 1. The tall girl hands a baton to the second girl on the track.")
+    assert "flow_minor_false_positive_risk" in {x["code"] for x in lvp.lint_shot_prompt(bad_pair, mode="flow-i2v")}
+
+    bad_uniform = dict(clean, raw_prompt="Start frame locked as frame 1. A girl in a blue tracksuit jogs across the campus.")
+    assert "flow_minor_false_positive_risk" in {x["code"] for x in lvp.lint_shot_prompt(bad_uniform, mode="flow-i2v")}
+
+    # Counterexample: non-flow mode does NOT trigger flow_minor_false_positive_risk
+    assert "flow_minor_false_positive_risk" not in {x["code"] for x in lvp.lint_shot_prompt(bad_bare, mode="r2v-dialogue")}
+
+    # F8: figurative FX metaphor ("rainbow arc") warns unless allow_vfx=True
+    bad_fx = dict(clean, raw_prompt="Start frame locked as frame 1. The ball rises in a high rainbow arc across the yard.")
+    assert any(
+        x["code"] == "flow_literal_fx_metaphor_risk" and x["severity"] == "warning"
+        for x in lvp.lint_shot_prompt(bad_fx, mode="flow-i2v")
+    )
+    allowed_fx = dict(bad_fx, allow_vfx=True)
+    assert "flow_literal_fx_metaphor_risk" not in {x["code"] for x in lvp.lint_shot_prompt(allowed_fx, mode="flow-i2v")}
+
+    # Mutation proofs: disabling regexes stops emitting each warning
+    never = re.compile(r"(?!x)x")
+    with mock.patch.object(lvp, "FLOW_BARE_BODY_RE", never):
+        assert "flow_minor_false_positive_risk" not in {x["code"] for x in lvp.lint_shot_prompt(bad_bare, mode="flow-i2v")}
+    with mock.patch.object(lvp, "FLOW_YOUTH_WORD_RE", never):
+        assert "flow_minor_false_positive_risk" not in {x["code"] for x in lvp.lint_shot_prompt(bad_pair, mode="flow-i2v")}
+    with mock.patch.object(lvp, "FLOW_LITERAL_FX_METAPHOR_RE", never):
+        assert "flow_literal_fx_metaphor_risk" not in {x["code"] for x in lvp.lint_shot_prompt(bad_fx, mode="flow-i2v")}
+
+
+
 
 
 

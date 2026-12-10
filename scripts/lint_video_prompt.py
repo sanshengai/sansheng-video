@@ -217,6 +217,24 @@ FLOW_DIALOGUE_QUOTES_RE = re.compile(
     r'(?:\b(?:says?|asks?|whispers?|replies?|shouts?|speaks?|dialogue)\s*[:,-]?\s*["“][^"”]{2,}["”])',
     re.I,
 )
+# 4. Secondary false-positive triggers for PUBLIC_ERROR_MINOR in Flow:
+#    "bare" + body part (e.g. "bare wrist") or repeated "girl"/"boy" alongside school/uniform cues.
+FLOW_BARE_BODY_RE = re.compile(
+    r"\bbare\s+(?:[\w'-]+\s+){0,2}(?:wrist|arm|leg|foot|feet|ankle|shoulder|neck|skin|chest|back|hand|knee)s?\b",
+    re.I,
+)
+FLOW_YOUTH_WORD_RE = re.compile(r"\b(?:girls?|boys?)\b", re.I)
+FLOW_SCHOOL_UNIFORM_RE = re.compile(
+    r"\b(?:uniform|tracksuit|campus|classroom|schoolyard|gym|pe\s+class|homeroom|student|classmate)s?\b",
+    re.I,
+)
+# 5. Figurative FX/trajectory metaphors ("rainbow arc", "glowing trail") that Flow renders literally.
+FLOW_LITERAL_FX_METAPHOR_RE = re.compile(
+    r"\b(?:rainbow\s+(?:arc|trail|streak|curve)|shooting[\s-]+star\s+(?:arc|trail)|"
+    r"glowing\s+(?:arc|trail|aura|streak)|sparkl(?:e|ing)\s+(?:arc|trail|aura)|"
+    r"lightning\s+(?:arc|trail|streak)|color(?:ed)?\s+streak)\b",
+    re.I,
+)
 
 
 def strip_negated_clauses(text: str) -> str:
@@ -416,6 +434,35 @@ def _check_flow_gates(shot: dict, combined: str, mode: str) -> list[dict]:
                 "use a colon without quotes (e.g. 'A speaker says: ...')."
             ),
         })
+
+    # F7. Secondary PUBLIC_ERROR_MINOR false-positive triggers ("bare <body-part>" or repeated girl/boy with uniform/school cues)
+    flow_clean = strip_negated_clauses(combined)
+    m_bare = FLOW_BARE_BODY_RE.search(flow_clean)
+    youth_hits = FLOW_YOUTH_WORD_RE.findall(flow_clean)
+    youth_with_school = bool(youth_hits) and bool(FLOW_SCHOOL_UNIFORM_RE.search(flow_clean))
+    if m_bare or len(youth_hits) >= 2 or youth_with_school:
+        trigger = m_bare.group(0) if m_bare else ", ".join(dict.fromkeys(h.lower() for h in youth_hits))
+        findings.append({
+            "code": "flow_minor_false_positive_risk",
+            "severity": "warning",
+            "message": (
+                f"Flow prompt contains secondary minor-classifier trigger '{trigger}'; "
+                "prefer neutral phrasing ('empty wrist', 'classmate', 'runner', 'young adult') to avoid PUBLIC_ERROR_MINOR refusals."
+            ),
+        })
+
+    # F8. Figurative FX/trajectory metaphors rendered literally by Flow (skip when shot explicitly allows VFX)
+    if not shot.get("allow_vfx"):
+        m_fx = FLOW_LITERAL_FX_METAPHOR_RE.search(flow_clean)
+        if m_fx:
+            findings.append({
+                "code": "flow_literal_fx_metaphor_risk",
+                "severity": "warning",
+                "message": (
+                    f"Flow prompt uses figurative FX phrase '{m_fx.group(0)}' which may paint literal cartoon trails/auras; "
+                    "describe literal geometry ('clean high parabolic trajectory through plain clear sky') or set allow_vfx=true."
+                ),
+            })
 
     return findings
 

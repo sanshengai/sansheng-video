@@ -26,9 +26,66 @@ PROFILES = (
     "i2v-continuous", "legacy", "keyframe", "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous",
     "muse-t2v", "grok-r2v", "omni-ref", "flow-i2v", "flow-r2v", "flow-t2v",
 )
+BACKEND_PROFILE_ALIASES: dict[str, str] = {
+    "flow": "flow-i2v",
+    "muse": "muse-i2v-continuous",
+    "grok": "grok-r2v",
+    "omni": "omni-ref",
+    "i2v-continuous": "muse-i2v-continuous",
+}
+DIALOGUE_CAPABLE_PROFILES = frozenset({"flow-i2v", "flow-r2v", "flow-t2v", "grok-r2v", "legacy"})
+SILENT_ONLY_PROFILES = frozenset({"muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous", "muse-t2v", "omni-ref"})
 _GROK_SLOW_RE = re.compile(r"\bslow(?:ly|er|est|ing)?\b", re.I)
 STYLE_KEYFRAME_ORDER = ("anchor", "light", "color", "texture", "composition", "mood")
 STYLE_VIDEO_ORDER = ("anchor", "light", "color", "texture", "motion", "mood")
+
+
+def normalize_profile(profile: str) -> str:
+    raw = str(profile or "").strip().lower()
+    if raw in BACKEND_PROFILE_ALIASES:
+        return BACKEND_PROFILE_ALIASES[raw]
+    if raw in PROFILES:
+        return raw
+    raise ValueError(f"未知编译 profile：{profile}")
+
+
+def resolve_profile(shot: dict, default_profile: str = "legacy") -> str:
+    """Resolve effective profile for a single shot: per-shot `profile`/`backend` overrides CLI default."""
+    override = shot.get("profile") or shot.get("backend")
+    if override is not None and str(override).strip():
+        return normalize_profile(str(override))
+    return normalize_profile(default_profile)
+
+
+def backend_family_for(profile: str) -> str:
+    norm = normalize_profile(profile)
+    if norm.startswith("flow-"):
+        return "flow"
+    if norm.startswith("muse-"):
+        return "muse"
+    if norm == "grok-r2v":
+        return "grok"
+    if norm == "omni-ref":
+        return "omni-ref"
+    return norm
+
+
+def check_backend_capability(shot: dict, profile: str) -> list[dict]:
+    """Validate whether the resolved backend profile supports shot requirements (e.g., native dialogue)."""
+    if not isinstance(shot, dict) or not shot:
+        return []
+    norm = normalize_profile(profile)
+    has_dialogue = bool(str(shot.get("dialogue") or "").strip())
+    if has_dialogue and norm in SILENT_ONLY_PROFILES:
+        return [{
+            "code": "backend_dialogue_unsupported",
+            "severity": "error",
+            "message": (
+                f"Shot declares dialogue but resolved profile '{norm}' does not generate native lip-sync dialogue; "
+                "route this shot to 'flow-i2v', 'flow-r2v', or 'grok-r2v' (or remove dialogue for silent B-roll)."
+            ),
+        }]
+    return []
 
 
 def format_style(style_entry, *, for_video: bool = False) -> str:
@@ -49,27 +106,27 @@ def load(path, profile="legacy"):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     locks, segments, shots = data["locks"], data.get("segments", {}), data["shots"]
     seen = set()
-    if profile == "i2v-continuous":
-        profile = "muse-i2v-continuous"
-    if profile == "legacy":
-        req_fields = SHOT_FIELDS
-    elif profile == "keyframe":
-        req_fields = ("id", "segment", "first_frame")
-    else:
-        req_fields = ("id", "segment", "camera", "ambient", "ambience")
+    default_prof = normalize_profile(profile)
     for shot in shots:
+        eff_prof = resolve_profile(shot, default_prof)
+        if eff_prof == "legacy":
+            req_fields = SHOT_FIELDS
+        elif eff_prof == "keyframe":
+            req_fields = ("id", "segment", "first_frame")
+        else:
+            req_fields = ("id", "segment", "camera", "ambient", "ambience")
         missing = [k for k in req_fields if not shot.get(k)]
-        if profile == "legacy":
+        if eff_prof == "legacy":
             if locks.get("native_music") and not shot.get("music_dynamic"):
                 missing.append("music_dynamic")
-        elif profile not in ("i2v-continuous", "muse-i2v-still", "muse-i2v-continuous", "flow-i2v", "keyframe") and not shot.get("action"):
+        elif eff_prof not in ("muse-i2v-still", "muse-i2v-continuous", "flow-i2v", "keyframe") and not shot.get("action"):
             missing.append("action")
         if missing:
             raise ValueError(f"{shot.get('id', '?')} 缺字段：{', '.join(missing)}")
         if shot["id"] in seen:
             raise ValueError(f"镜头编号重复：{shot['id']}")
         seen.add(shot["id"])
-        if profile == "legacy" and len(shot["action"]) != len(WINDOWS):
+        if eff_prof == "legacy" and len(shot["action"]) != len(WINDOWS):
             raise ValueError(f"{shot['id']} 的 action 须为 {len(WINDOWS)} 段")
         world, music = resolve(shot, segments)
         if world not in locks["worlds"]:
@@ -484,8 +541,9 @@ def main():
     ap.add_argument("--out", required=True, help="输出目录；每个 batch 一个 txt")
     ap.add_argument("--shots", help="只拼这些镜头，逗号分隔，如 S13,S35")
     ap.add_argument("--style", default="default", help="locks.style 中的变体名")
-    ap.add_argument("--profile", default="i2v-continuous", choices=PROFILES, help="输出编译模式（默认 i2v-continuous；旧 15 段台账显式传 legacy）")
-    ap.add_argument("--lint", action="store_true", help="拼装后运行跨字段矛盾校验，有 error 则退出码 1")
+    ap.add_argument("--profile", default="i2v-continuous", choices=PROFILES, help="默认输出编译模式（镜头级 profile/backend 字段可逐镜覆盖；旧 15 段台账显式传 legacy）")
+    ap.add_argument("--lint", action="store_true", help="拼装后运行跨字段矛盾与后端能力边界校验，有 error 则退出码 1")
+    ap.add_argument("--manifest-json", help="可选输出后端中立的分发清单 JSON（含逐镜 resolved profile / backend_family / prompt / expected_output）")
     args = ap.parse_args()
     data = load(args.table, profile=args.profile)
     locks, segments = data["locks"], data.get("segments", {})
@@ -495,11 +553,21 @@ def main():
     shots = [s for s in data["shots"] if wanted is None or s["id"] in wanted]
     if wanted and len(shots) != len(wanted):
         raise SystemExit(f"找不到镜头：{', '.join(sorted(wanted - {s['id'] for s in shots}))}")
+
+    default_norm = normalize_profile(args.profile)
+    resolved_profiles = {s["id"]: resolve_profile(s, args.profile) for s in shots}
+
     lint_errors = []
     if args.lint:
-        mode = _lint_mode_for(args.profile)
         for s in shots:
-            issues = lint_shot_prompt(shot_dict_for_lint(s, locks, segments, args.style, args.profile), mode=mode)
+            eff_prof = resolved_profiles[s["id"]]
+            issues = check_backend_capability(s, eff_prof)
+            issues.extend(
+                lint_shot_prompt(
+                    shot_dict_for_lint(s, locks, segments, args.style, eff_prof),
+                    mode=_lint_mode_for(eff_prof),
+                )
+            )
             for issue in issues:
                 if issue["severity"] == "error":
                     lint_errors.append(f"{s['id']} ({issue['code']}): {issue['message']}")
@@ -515,19 +583,51 @@ def main():
         key = "selected" if wanted else s.get("batch", "all")
         batches.setdefault(key, []).append(s)
     refs = locks.get("refs", {})
+    compiled_by_id: dict[str, str] = {}
     for key, group in batches.items():
         used = list(dict.fromkeys(r for s in group for r in s.get("refs", [])))
         head = ""
         if used:
             head = "REFERENCES (attach in this order):\n" + "\n".join(
                 f"- {r}: {refs[r]['file']} | {refs[r]['use']}" for r in used) + "\n\n"
-        body = head + "\n\n".join(
-            f"===== {s['id']} ({s.get('seconds', '?')}s)"
-            + (f" refs: {', '.join(s['refs'])}" if s.get("refs") else "") + " =====\n"
-            + compile_request(s, locks, segments, args.style, profile=args.profile) for s in group)
+        blocks = []
+        for s in group:
+            eff_prof = resolved_profiles[s["id"]]
+            compiled = compile_request(s, locks, segments, args.style, profile=eff_prof)
+            compiled_by_id[s["id"]] = compiled
+            prof_tag = f" [profile: {eff_prof}]" if eff_prof != default_norm else ""
+            ref_tag = f" refs: {', '.join(s['refs'])}" if s.get("refs") else ""
+            blocks.append(f"===== {s['id']} ({s.get('seconds', '?')}s){ref_tag}{prof_tag} =====\n{compiled}")
+        body = head + "\n\n".join(blocks)
         name = f"{key}-{args.style}.txt" if args.style != "default" else f"{key}.txt"
         (out / name).write_text(body + "\n", encoding="utf-8")
-    print(json.dumps({"shots": len(shots), "files": len(batches), "style": args.style, "profile": args.profile}, ensure_ascii=False))
+
+    if args.manifest_json:
+        manifest_rows = [
+            {
+                "id": s["id"],
+                "batch": s.get("batch", "all"),
+                "seconds": s.get("seconds"),
+                "profile": resolved_profiles[s["id"]],
+                "backend_family": backend_family_for(resolved_profiles[s["id"]]),
+                "has_dialogue": bool(str(s.get("dialogue") or "").strip()),
+                "refs": list(s.get("refs") or []),
+                "prompt": compiled_by_id[s["id"]],
+                "expected_output": f"raw/{s['id']}/v1/video.mp4",
+            }
+            for s in shots
+        ]
+        mpath = Path(args.manifest_json)
+        mpath.parent.mkdir(parents=True, exist_ok=True)
+        mpath.write_text(json.dumps(manifest_rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    profile_counts: dict[str, int] = {}
+    for eff in resolved_profiles.values():
+        profile_counts[eff] = profile_counts.get(eff, 0) + 1
+    summary = {"shots": len(shots), "files": len(batches), "style": args.style, "profile": args.profile}
+    if len(profile_counts) > 1 or next(iter(profile_counts), default_norm) != default_norm:
+        summary["profiles"] = profile_counts
+    print(json.dumps(summary, ensure_ascii=False))
 
 
 if __name__ == "__main__":

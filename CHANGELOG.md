@@ -2,6 +2,17 @@
 
 ## [未发布]
 
+强化同集多后端无缝切换能力与 Google Flow 批量实战防坑门禁：同一份镜头表支持逐镜切换 Flow / Muse / Grok 并输出后端中立分发清单，新增对白错路由硬拦截与两项 Flow 提示词风险预警，同时沉淀 24fps 容器尾差、长会话上传漂移自愈、独立出口 IP 隔离与五条高频返修实操律；全部既有命令完全向后兼容。
+
+**新增**
+- **同集逐镜多后端切换与中性分发清单（`scripts/assemble_shot_requests.py`）**：单个镜头支持通过 `profile` 或 `backend`（`flow` / `muse` / `grok` / `omni`）覆盖默认编译档位，实现同一集内跨后端混合编译与中途无缝接力；新增 `--manifest-json` 输出后端中立的标准化分发清单（含 `profile`、`backend_family`、`has_dialogue`、`expected_output`）。
+- **对白后端能力边界硬拦截（`assemble_shot_requests.py --lint`）**：新增 `check_backend_capability()`，若含原生对白的镜头被路由到无声后端（如 `muse-i2v-*`、`omni-ref`），在编译预检阶段直接以 `backend_dialogue_unsupported` 阻断，避免静默丢弃对白。
+- **两项 Flow 提示词实战预警（`scripts/lint_video_prompt.py`）**：新增 `flow_minor_false_positive_risk`（预警 `bare + 肢体词` 与校服/运动服语境下重复 `girl`/`boy` 触发次级误拦）与 `flow_literal_fx_metaphor_risk`（预警 `rainbow arc`、`glowing trail` 等比喻词被模型字面渲染为特效拖尾，可设 `allow_vfx: true` 豁免），附完整正反例、空输入与变异单测。
+
+**改进**
+- **多后端无缝切换契约与五条返修实操律（`references/ai-video.md`）**：明确单一上游 `shots.json` + 中性落盘 `raw/<shot>/<ver>/{video.mp4, receipt.json, request.json}` 架构及「无声镜三向互换、对白镜 Flow ↔ Grok 双向互换」的能力边界；沉淀覆盖不追加、原地踏步双解法、多人屏幕方位锁、道具锚位不变与净空几何红线。
+- **Google Flow 批量工程护栏（`references/ai-adapters.md`）**：固化 24fps 视频流与 AAC 音频容器 `0.03--0.04s` 尾差截帧边界（`edit_out_s <= video_duration - 0.12`）、静镜 Whisper 低置信度幻觉甄别、单 Chrome 会话 ~10--12 镜上传漂移自愈、滚动小时额会话内等释、首次上传版权确认与多账号独立住宅出口 IP 隔离规范。
+
 ## [3.1.0] -- 2026-12-10
 
 升级数理混血双引擎工具链与紧凑思维推演规范：支持多层嵌套括号幂次公式自动转离线 KaTeX、新增分角色无损 `atempo` 语速微调与 `moov` 紧凑重封装工具，并沉淀大批量数理推导视频的六幕无剧透节奏与配音前零历史盲审实践；所有既有命令完全向后兼容。
