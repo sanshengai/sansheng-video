@@ -378,7 +378,13 @@ def test_flow_gates_reject_violations_allow_clean_handle_empty_and_mutate():
     ok_cap_omni = dict(clean_r2v, flow_model="omni-1.2", character_entities=["Mina"], refs=["p1", "p2", "p3"])
     assert "flow_ref_cap_exceeded" not in {x["code"] for x in lvp.lint_shot_prompt(ok_cap_omni, mode="flow-r2v")}
 
-    # 5. Film stock border warning & quoted dialogue warning
+    # 5. Film stock border warning & quoted dialogue warning (while optical focal length '35mm lens' is allowed)
+    ok_lens = dict(
+        clean_r2v,
+        raw_prompt="Captured on a 35mm lens with shallow depth of field, full-frame 16:9 edge to edge. Mina says: Watch closely.",
+    )
+    assert "flow_film_stock_border_risk" not in {x["code"] for x in lvp.lint_shot_prompt(ok_lens, mode="flow-r2v")}
+
     warn_shot = dict(
         clean_r2v,
         raw_prompt='Shot on 35mm film grain. Mina says: "Watch the beam bend." Soft room tone.',

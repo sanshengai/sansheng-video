@@ -206,9 +206,10 @@ FLOW_AGE_OR_MINOR_RE = re.compile(
     r"|(?:初中生|中学生|小学生|未成年人?|青少年|\d{1,2}岁))",
     re.I,
 )
-# 2. Film stock / format names ("35mm", "IMAX", "film grain") can render sprocket-hole borders in Flow.
+# 2. Film stock / format names ("35mm film", "IMAX", "film grain") can render sprocket-hole borders in Flow.
+# Optical focal lengths ("35mm lens", "35mm prime", "35mm focal") are intentionally exempt.
 FLOW_FILM_STOCK_BORDER_RE = re.compile(
-    r"\b(?:35mm|16mm|8mm|70mm|imax|film\s+grain|film\s+stock|sprocket(?:\s+holes?)?)\b",
+    r"\b(?:35mm(?!\s+(?:lens|prime|focal|equiv(?:alent)?)\b)|16mm|8mm|70mm|imax|kodak|super\s*8|film\s+grain|film\s+stock|sprocket(?:\s+holes?)?)\b",
     re.I,
 )
 # 3. Quoted dialogue ("...") can cause Flow/Omni to render literal on-screen subtitle text.

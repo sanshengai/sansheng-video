@@ -2,6 +2,24 @@
 
 ## [未发布]
 
+⚠ **破坏性架构重构（v3.0.0）**：从上到下重塑整个 Skill 架构，将历史堆叠的 35 份参考文档（299 KB）精简重构为 **9 份严格正交、单真源、零矛盾的核心手册（~40 KB）**，彻底移除 ~1.3 MB 零调用的第三方目录与失败实验包袱，释放前沿大模型的导演与创作能动性；全部 14 个对外核心确定性工具脚本（`lint_video_prompt.py`、`qa_delivery.py`、`export_web_delivery.py`、`export_covers.py`、`compile_remake_plan.py`、`audit_svg_dom_layout.mjs`、`validate_edl.py`、`assemble_edl.py`、`stem_hybrid_kit.py` 等）保持接口向后兼容。
+
+**⚠ 破坏性变更与迁移说明**
+- **参考文档体系重构（35 份 → 9 份）**：外部文档引用旧 `references/*.md` 路径者按以下映射迁移 --
+  - AI 视频（原 `generated-shots` / `generated-audiovisual` / `shot-request-template` / `cinematic-generated-film`）→ `references/ai-video.md`
+  - 入口适配卡（原 `flow-handoff` / `muse-handoff` / `remake-swap` 内嵌适配卡）→ `references/ai-adapters.md`（`references/remake-swap.md` 保留）
+  - 代码动画与宣传片（原 `hyperframes` / `events-and-tools` / `visual-craft` / `promotion-*` / `web-walkthrough` / `knowledge-explainers` / `multi-aspect-revisions`）→ `references/code-animation.md`
+  - 数理动画（原 `stem-explainers.md`）→ `references/stem-animation.md`
+  - 真实媒体与 EDL（原 `media-editing` / `edl-schema`）→ `references/media-edl.md`
+  - 共享标准、声音素材与交付评审（原 `brief-template` / `craft-defaults` / `production` / `assets-and-profile` / `tts` / `openverse-sfx` / `stock-footage` / `delivery` / `video-covers` / `independent-review`）→ `references/standards.md`、`references/audio-and-media.md`、`references/delivery-and-qa.md`；来源与验证归入仓根 `THIRD_PARTY_NOTICES.md` 与 `README.md`。
+- **移除零调用的第三方目录与过时实验资产**：删除 `scripts/vendor/lemo-opuscar/`、`scripts/lemo_*.py`、`scripts/vendor/opus-video-cases/`、`scripts/video_case_reference.py`、`scripts/vendor/motion-prompt/`、`scripts/motion_prompt.mjs`、`scripts/geometry_strokes.py`（已由 `stem_kit.py` 取代）、实测未通过的 `hand-drawn-fantasy-style.md` 及大体积示例二进制（`examples/motion-sfx/`、`examples/openverse-click/`、`examples/video-case-ab/`）。如需旧目录脚本，可固定使用 `v2.14.0` tag。
+- **`assemble_shot_requests.py` CLI 默认档位切换**：新增 `--profile i2v-continuous` 并将 CLI 默认档位从旧 15 段 `legacy` 切换为现代 `i2v-continuous`（避免默认输出正文已弃用的整段世界观墙）；需旧格式请显式传 `--profile legacy`（Python API `load()`/`compile_request()` 保持兼容）。
+
+**改进与修复**
+- **清零 6 处跨文档真源矛盾与公开仓脱敏加固**：统一配乐与环境声电平层级、在 `lint_video_prompt.py` 中区分光学焦段（`35mm lens` 放行）与胶片齿孔词（`35mm film`/`film grain` 警告）、修正 Flow 24fps 关键帧 `-g 24` 与 30fps HyperFrames `-r 30 -g 30` 参数、统一服务端 1080p 超分与重试上限（1+2 次），清理历史死链并彻底剥离非通用专有词。
+- **`audit_svg_dom_layout.mjs` 通用化**：新增 `--stage-selector`、`--max-stage-height`、`--header-left-selector`、`--header-right-selector` CLI 参数（默认行为向后兼容），摆脱对特定项目顶栏类名的硬编码。
+- **重写中英双语 `README.md` 与 `SKILL.md`**：顶层入口缩减至 ~65 行，覆盖全部三条主线（含 AI 生成视频与 Google Flow），任意常见任务上下文载荷从 85–135 KB（3–4 跳）压缩至 18–28 KB（最多 2 跳）。
+
 ## [2.14.0] -- 2026-12-09
 
 新增 Google Flow（Gemini Omni 1.2 Flash / Veo 3.1 Lite）视频生成通道适配、3 档编译器配置与 6 项确定性提示词机检闸门，同时沉淀单会话常驻驱动、零积分超时回捞、首帧同名冲突防范与原生英文对白实测经验；所有既有模型通道与命令完全向后兼容。

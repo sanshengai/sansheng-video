@@ -7,7 +7,6 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import synthesize_narration as tts
 import stock_media as stock
-import lemo_reference as lemo
 
 class NarrationInput(unittest.TestCase):
     def test_empty_and_malformed_inputs_are_refused(self):
@@ -40,21 +39,3 @@ class StockInput(unittest.TestCase):
             keep=Path(d)/'keep.mp4';keep.write_bytes(b'keep')
             with self.assertRaises(ValueError):stock.fetch(rec,keep)
             self.assertEqual(keep.read_bytes(),b'keep')
-
-class LemoReference(unittest.TestCase):
-    def test_catalog_counts_and_bounded_search(self):
-        data=lemo.catalog();self.assertEqual(len(data['styles']),59);self.assertEqual(len(data['cinema']['films']),98)
-        self.assertEqual(lemo.search('白板')['results'][0]['slug'],'whiteboard')
-        self.assertLessEqual(len(lemo.search('film')['results']),3)
-        self.assertEqual(lemo.search('no-such-reference-xyz')['results'],[])
-        for value in ('','  '):
-            with self.assertRaises(ValueError):lemo.search(value)
-    def test_unknown_style_and_corrupt_cached_source_refused(self):
-        with tempfile.TemporaryDirectory() as d:
-            root=Path(d)
-            with self.assertRaises(ValueError):lemo.fetch('../../x',root/'bad')
-            row=next(r for r in lemo.catalog()['styles'] if r['slug']=='whiteboard')
-            file=next(f for f in row['files'] if f['path'].endswith('/STYLE.md'))
-            cache=root/'cache'/lemo.catalog()['revision']/file['path'];cache.parent.mkdir(parents=True);cache.write_bytes(b'corrupted')
-            with self.assertRaisesRegex(ValueError,'fingerprint'):lemo.fetch('whiteboard',root/'ref',cache=root/'cache')
-            self.assertFalse((root/'ref'/'SOURCE.json').exists())

@@ -11,6 +11,8 @@
  *
  * Usage:
  *   node audit_svg_dom_layout.mjs --html <file-or-dir> [--timeout-ms 15000] [--json]
+ *       [--stage-selector .stage] [--max-stage-height 810]
+ *       [--header-left-selector ".topbar .hdr-lockup"] [--header-right-selector ".topbar .era-pill"]
  *   node audit_svg_dom_layout.mjs --self-test
  */
 import fs from "node:fs";
@@ -67,7 +69,11 @@ function findChromiumExecutable(chromium) {
   return undefined;
 }
 
-async function auditOnePage(page, htmlPath, timeoutMs) {
+async function auditOnePage(page, htmlPath, timeoutMs, opts = {}) {
+  const stageSel = opts.stageSelector || ".stage";
+  const maxStageHeight = opts.maxStageHeight ?? 810;
+  const headerLeftSel = opts.headerLeftSelector || ".topbar .hdr-lockup";
+  const headerRightSel = opts.headerRightSelector || ".topbar .era-pill";
   await page.goto(pathToFileURL(path.resolve(htmlPath)).href, { waitUntil: "load", timeout: timeoutMs });
   await page.evaluate(async () => {
     if (document.fonts && document.fonts.ready) {
@@ -81,33 +87,33 @@ async function auditOnePage(page, htmlPath, timeoutMs) {
   });
   await page.waitForTimeout(40);
 
-  return page.evaluate(() => {
+  return page.evaluate(({ stageSel, maxStageHeight, headerLeftSel, headerRightSel }) => {
     const issues = [];
-    const stage = document.querySelector(".stage");
+    const stage = document.querySelector(stageSel);
     if (!stage) {
-      issues.push("missing required .stage container");
+      issues.push(`missing required ${stageSel} container`);
       return issues;
     }
 
-    const lockup = document.querySelector(".topbar .hdr-lockup");
-    const pill = document.querySelector(".topbar .era-pill");
+    const lockup = headerLeftSel ? document.querySelector(headerLeftSel) : null;
+    const pill = headerRightSel ? document.querySelector(headerRightSel) : null;
     if (lockup && pill) {
       const lr = lockup.getBoundingClientRect();
       const pr = pill.getBoundingClientRect();
       if (lr.height > 88) {
-        issues.push(`.topbar .hdr-lockup wrapped taller than 88px (${lr.height.toFixed(1)}px)`);
+        issues.push(`${headerLeftSel} wrapped taller than 88px (${lr.height.toFixed(1)}px)`);
       }
       if (pr.left - lr.right < 20) {
-        issues.push(`.topbar gap between .hdr-lockup and .era-pill is ${(pr.left - lr.right).toFixed(1)}px (< 20px)`);
+        issues.push(`header gap between ${headerLeftSel} and ${headerRightSel} is ${(pr.left - lr.right).toFixed(1)}px (< 20px)`);
       }
     }
 
     const sr = stage.getBoundingClientRect();
     if (stage.scrollHeight > stage.clientHeight + 4 && stage.clientHeight > 0) {
-      issues.push(`.stage vertical overflow: scrollHeight=${stage.scrollHeight} > clientHeight=${stage.clientHeight}`);
+      issues.push(`${stageSel} vertical overflow: scrollHeight=${stage.scrollHeight} > clientHeight=${stage.clientHeight}`);
     }
-    if (sr.height > 810) {
-      issues.push(`.stage height ${sr.height.toFixed(1)}px exceeds 810px safe zone`);
+    if (maxStageHeight > 0 && sr.height > maxStageHeight) {
+      issues.push(`${stageSel} height ${sr.height.toFixed(1)}px exceeds ${maxStageHeight}px safe zone`);
     }
 
     function segIntersectsRect(x1, y1, x2, y2, rx0, ry0, rx1, ry1) {
@@ -305,10 +311,10 @@ async function auditOnePage(page, htmlPath, timeoutMs) {
     }
 
     return issues;
-  });
+  }, { stageSel, maxStageHeight, headerLeftSel, headerRightSel });
 }
 
-async function runAudit(files, timeoutMs, playwrightFrom) {
+async function runAudit(files, timeoutMs, playwrightFrom, opts = {}) {
   const { chromium } = loadPlaywright(playwrightFrom);
   const executablePath = findChromiumExecutable(chromium);
   const browser = await chromium.launch({
@@ -321,7 +327,7 @@ async function runAudit(files, timeoutMs, playwrightFrom) {
     const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
     const page = await context.newPage();
     for (const file of files) {
-      const issues = await auditOnePage(page, file, timeoutMs);
+      const issues = await auditOnePage(page, file, timeoutMs, opts);
       results.push({ file, ok: issues.length === 0, issues });
     }
     await context.close();
@@ -347,7 +353,7 @@ async function runSelfTest(playwrightFrom) {
   fs.writeFileSync(
     cleanFile,
     wrap(
-      `<div class="topbar"><div class="hdr-lockup"><span>一页 · L01 Short Title</span></div><div class="era-pill">第一幕</div></div>`,
+      `<div class="topbar"><div class="hdr-lockup"><span>Series · L01 Short Title</span></div><div class="era-pill">第一幕</div></div>`,
       `<svg viewBox="0 0 800 200" style="width:800px;height:200px;"><rect x="20" y="20" width="260" height="80" rx="8" fill="#102922"/><text x="150" y="68" text-anchor="middle" fill="#fff" font-size="24">short label</text></svg>`
     )
   );
@@ -401,7 +407,17 @@ async function runSelfTest(playwrightFrom) {
 }
 
 function parseArgs(argv) {
-  const out = { html: null, selfTest: false, timeoutMs: 15000, json: false, playwrightFrom: null };
+  const out = {
+    html: null,
+    selfTest: false,
+    timeoutMs: 15000,
+    json: false,
+    playwrightFrom: null,
+    stageSelector: ".stage",
+    maxStageHeight: 810,
+    headerLeftSelector: ".topbar .hdr-lockup",
+    headerRightSelector: ".topbar .era-pill",
+  };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--self-test") out.selfTest = true;
@@ -409,6 +425,10 @@ function parseArgs(argv) {
     else if (a === "--html") out.html = argv[++i];
     else if (a === "--playwright-from") out.playwrightFrom = argv[++i];
     else if (a === "--timeout-ms") out.timeoutMs = parseInt(argv[++i], 10) || 15000;
+    else if (a === "--stage-selector") out.stageSelector = argv[++i];
+    else if (a === "--max-stage-height") out.maxStageHeight = parseInt(argv[++i], 10);
+    else if (a === "--header-left-selector") out.headerLeftSelector = argv[++i];
+    else if (a === "--header-right-selector") out.headerRightSelector = argv[++i];
     else throw new Error(`Unknown argument: ${a}`);
   }
   return out;
@@ -438,7 +458,12 @@ if (files.length === 0) {
   process.exit(2);
 }
 
-const results = await runAudit(files, args.timeoutMs, args.playwrightFrom);
+const results = await runAudit(files, args.timeoutMs, args.playwrightFrom, {
+  stageSelector: args.stageSelector,
+  maxStageHeight: args.maxStageHeight,
+  headerLeftSelector: args.headerLeftSelector,
+  headerRightSelector: args.headerRightSelector,
+});
 const failed = results.filter((r) => !r.ok);
 if (args.json) {
   console.log(JSON.stringify({ total: results.length, failed: failed.length, results }, null, 2));

@@ -1,0 +1,53 @@
+# 共享底座 · 交付、封面、流媒体导出与独立评审
+
+> 一集一次成型：最终渲染同一轮产出**归档母版 + 在线播放版 + 横竖封面 WebP + 验收回执**，不把转码和补封面留到发布前返工。数字阈值统一以 [standards.md](standards.md) 为准。
+
+## 一、三件套产物分工
+
+| 产物 | 用途与定位 | 工具与硬门禁 |
+|---|---|---|
+| **1. 归档母版（Master）** | 高码率留存、二次剪辑与高规格发布源（不直接挂公网播放） | 路线渲染器 / `assemble_edl.py` → `qa_delivery.py` |
+| **2. 在线播放版（Web Streaming）** | 网页、App 与移动端秒开播放（H.264 High `yuv420p`、VBV 峰值限流、2–3s 短 GOP、AAC 64–96k、`+faststart`、防体积膨胀降级） | `export_web_delivery.py` + `--check-only` |
+| **3. 横竖封面图（Covers）** | 网页卡片、App 列表与社媒封面（横 `1200×675`/`640×360`、竖 `720×1280`/`360×640` WebP，体积上限 350/120 KB，宽高比偏差 >2% 拒绝，内容 SHA-8 命名） | `export_covers.py` + `--check-only` |
+
+```sh
+# 1. 导出并核验在线流媒体版（预设：drama | documentary | speech | splash）
+python3 scripts/export_web_delivery.py master.mp4 -o web.mp4 --profile documentary
+python3 scripts/export_web_delivery.py --check-only web.mp4 --profile documentary
+
+# 2. 导出并核验横竖 WebP 封面 + 缩略图（可传 --profile-dir 覆写尺寸预算）
+python3 scripts/export_covers.py cover_master.png --out-dir covers/ --stem ep01-16x9 [--profile-dir <dir>]
+python3 scripts/export_covers.py --check-only covers/
+
+# 3. 完整技术 QA（响度/真峰值、黑帧/冻结帧、切点与三张联系表）
+python3 scripts/qa_delivery.py master.mp4 [--timeline timeline.json] --out qa/ [--profile-dir <dir>]
+```
+
+### 封面与首帧约定
+- 首帧必须是完整构图，不能是黑屏、淡入半透明帧或错位过渡帧。
+- 若项目约定将封面嵌入成片首帧（如 4–8 帧静停后快速淡入正片），须在**同一次渲染中嵌好**；不嵌封面首帧须在 `brief.md` 写明理由。若后期替换片头改变了成片总时长，必须输出 `duration_change_seconds` 回执供下游字幕/时间轴平移。
+- 上云分发只传「在线播放版 + WebP 封面」，经 `profile.json` 指定的受管工具上传（严禁裸传母版/WAV/超大 PNG），且须先获作者发布授权。
+
+## 二、浅层打包与中性发布交接
+
+```sh
+# 1. 将成片、封面、说明与 SHA-256 校验打包至浅层交付目录（不动原工程）
+python3 scripts/package_delivery.py --video master.mp4 --out-dir delivery/ [--cover cover.webp]
+
+# 2. 导出中性发布交接清单（publish-manifest.json），供下游社媒分发工具消费
+python3 scripts/export_publish.py delivery/delivery.json --out delivery/publish-manifest.json
+```
+
+多集或阶段验收建议附可直接点击播放的本地 HTML 看板，便于作者快速逐条核对。
+
+## 三、干净上下文独立评审协议（防作者盲区）
+
+机器检查只证明编码、响度与排版不出错，**不能证明观众看得懂、听得顺**。重要成片交付前，派一个**不继承制作过程对话的独立评审会话**按四步盲审：
+
+1. **先盲看三张联系表**：只给评审看 `qa/` 产出的 0–3 秒联系表、全片均匀联系表与关键节点联系表，**不先给 `brief.md`**。让评审独立复述：前 3 秒讲了什么、全片主线是什么、画面主体/文字是否清晰、有没有突兀跳切或手机端过小字。
+2. **再对照 `brief.md` 找落差**：将评审复述与制作单目标逐项比对，确认核心信息有没有真的传达出去。
+3. **分级记账（P0 / P1 / P2）**：
+   - **P0（必须修）**：解码/音画错位、严重穿模/人物变脸、错别字/公式错、遮挡裁字、响度超标、漏音或未经脱敏的隐私信息。
+   - **P1（明显减分，修好或在交付报告写明取舍）**：前 3 秒抓不住主题、节奏偏拖、局部构图/转场生硬。
+   - **P2（锦上添花）**：留待下集或系列迭代。
+4. **返修闭环**：P0 全部修完后最多再做一轮定向复查；最终在交付报告中如实记录技术证据、独立评审结论、听审状态（未亲耳听完标「待验」）与授权清单（`ATTRIBUTION.md`）。

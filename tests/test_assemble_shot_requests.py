@@ -90,11 +90,19 @@ def test_batch_file_lists_references_once_in_order(tmp_path):
     p.write_text(json.dumps({"locks": locks, "segments": {"field": {"world": "field", "music": "calm"}},
                              "shots": [shot(refs=["girl", "field"], batch="B1"), shot(id="S02", refs=["field"], batch="B1")]}))
     out = tmp_path / "out"
-    sys.argv = ["x", str(p), "--out", str(out)]
+    sys.argv = ["x", str(p), "--out", str(out), "--profile", "legacy"]
     asr.main()
     text = (out / "B1.txt").read_text()
     assert text.startswith("REFERENCES (attach in this order):\n- girl: g.png | identity\n- field: f.png | scene\n")
     assert "===== S02 (?s) refs: field =====" in text
+
+    # Default CLI profile is now modern i2v-continuous (no 15-block STYLE/WORLD wall)
+    out_def = tmp_path / "out_default"
+    sys.argv = ["x", str(p), "--out", str(out_def)]
+    asr.main()
+    def_text = (out_def / "B1.txt").read_text()
+    assert "STYLE:" not in def_text and "WORLD:" not in def_text
+    assert "Exact start image as frame 1" in def_text
 
 
 

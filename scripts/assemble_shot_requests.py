@@ -23,7 +23,7 @@ SHOT_FIELDS = ("id", "segment", "first_frame", "action", "camera", "ambient", "e
 WINDOWS = ("0-3s", "3-7s", "7-10s")
 MUSIC_NONE = "none (no background music; the score is added in post)"
 PROFILES = (
-    "legacy", "keyframe", "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous",
+    "i2v-continuous", "legacy", "keyframe", "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous",
     "muse-t2v", "grok-r2v", "omni-ref", "flow-i2v", "flow-r2v", "flow-t2v",
 )
 _GROK_SLOW_RE = re.compile(r"\bslow(?:ly|er|est|ing)?\b", re.I)
@@ -49,6 +49,8 @@ def load(path, profile="legacy"):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     locks, segments, shots = data["locks"], data.get("segments", {}), data["shots"]
     seen = set()
+    if profile == "i2v-continuous":
+        profile = "muse-i2v-continuous"
     if profile == "legacy":
         req_fields = SHOT_FIELDS
     elif profile == "keyframe":
@@ -60,7 +62,7 @@ def load(path, profile="legacy"):
         if profile == "legacy":
             if locks.get("native_music") and not shot.get("music_dynamic"):
                 missing.append("music_dynamic")
-        elif profile not in ("muse-i2v-still", "muse-i2v-continuous", "flow-i2v", "keyframe") and not shot.get("action"):
+        elif profile not in ("i2v-continuous", "muse-i2v-still", "muse-i2v-continuous", "flow-i2v", "keyframe") and not shot.get("action"):
             missing.append("action")
         if missing:
             raise ValueError(f"{shot.get('id', '?')} 缺字段：{', '.join(missing)}")
@@ -207,6 +209,8 @@ def request(shot, locks, segments, style="default"):
 
 def compile_request(shot, locks, segments, style="default", profile="legacy"):
     """Compile an IR shot into a model-ready prompt according to `profile`."""
+    if profile == "i2v-continuous":
+        profile = "muse-i2v-continuous"
     if profile == "legacy":
         return request(shot, locks, segments, style=style)
     if profile not in PROFILES:
@@ -407,6 +411,7 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
 
 def _lint_mode_for(profile):
     return {
+        "i2v-continuous": "i2v-continuous",
         "legacy": "legacy",
         "keyframe": "keyframe",
         "muse-i2v-still": "i2v-still",
@@ -479,7 +484,7 @@ def main():
     ap.add_argument("--out", required=True, help="输出目录；每个 batch 一个 txt")
     ap.add_argument("--shots", help="只拼这些镜头，逗号分隔，如 S13,S35")
     ap.add_argument("--style", default="default", help="locks.style 中的变体名")
-    ap.add_argument("--profile", default="legacy", choices=PROFILES, help="输出编译模式")
+    ap.add_argument("--profile", default="i2v-continuous", choices=PROFILES, help="输出编译模式（默认 i2v-continuous；旧 15 段台账显式传 legacy）")
     ap.add_argument("--lint", action="store_true", help="拼装后运行跨字段矛盾校验，有 error 则退出码 1")
     args = ap.parse_args()
     data = load(args.table, profile=args.profile)
