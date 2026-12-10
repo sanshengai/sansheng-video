@@ -35,6 +35,12 @@ python3 scripts/stem_hybrid_kit.py concat-acts acts.json --fps 30 --out stage_cf
 # 5. 校验偶数尺寸与视口边界后，把中央舞台无损叠轨进 HyperFrames 外壳与最终音轨
 python3 scripts/stem_hybrid_kit.py composite \
   --shell shell.mp4 --stage stage_cfr.mp4 --x 120 --y 160 --audio mix.wav --out master.mp4
+
+# 6. 按角色无损微提速配音（保持原音高，消除偏慢拖沓感）
+python3 scripts/stem_hybrid_kit.py tune-tempo host_line.wav -o host_tuned.wav --speed 1.10
+
+# 7. 写完元数据/合规标识后无损压缩 faststart moov 索引，确保 5--9 分钟成片 moov < 512 KB
+python3 scripts/stem_hybrid_kit.py compact-moov master.mp4 -o master.mp4 --chunk-us 500000
 ```
 
 纯前端 B1 校验与组件生成直接调用 `scripts/stem_kit.py`。
@@ -45,3 +51,13 @@ python3 scripts/stem_hybrid_kit.py composite \
 2. **`TransformMatchingTex` 崩溃规避**：部分带复杂上下标或分组的公式在 0.1.x 下触发 `ghost_to` 空引用异常；遇到时改用显式 `TransformFromCopy` 或拆分前后两式局部变换。
 3. **绝对时钟对齐**：每个分幕场景（`TimedScene`）按配音词级时间戳的绝对起点/终点编排，不累加相对 `wait()` 误差。
 4. **交付接回主链**：`composite` 产出 `master.mp4` 后，照常执行 [delivery-and-qa.md](delivery-and-qa.md) 的 `qa_delivery.py`、流媒体导出、封面导出与干净上下文独立评审。
+5. **后期写元数据后 `moov` 膨胀坑**：对 5--9 分钟 30fps 成片执行 `ffmpeg -c copy -movflags +faststart` 补写元数据标签时，若不指定 `-chunk_duration`，样本表碎片化易把 `moov` 撑过 512 KB 拖慢首帧秒开；`composite` 与 `compact-moov` 默认开启 `-chunk_duration 500000` 并保留 `-map_metadata 0`。
+
+## 五、紧凑思维推演节奏与双人配音实战要点
+
+面向中高阶数理推导与竞赛讲解，推荐采用**紧凑思维 SPA** 叙事结构，避免夸张口号或拖沓捧哏：
+
+1. **六幕无剧透推演弧**：`① 静看条件 → ② 直觉试探 → ③ 破局落点 → ④ 深度推演 → ⑤ 变式迁移 → ⑥ 习惯沉淀`。第一幕只拆结构特征不剧透结论，第二幕展示自然试探而非故意造错或夸张红字惊叹，第五幕聚焦“怎么认出同构题”而非照搬步骤。
+2. **聪明同伴人设与分角色微提速**：双人对话中的提问方定位为“基础扎实、只卡在关键跃迁”的思考者，删去简单算术问答与空洞附和；配音合成后可用 `stem_hybrid_kit.py tune-tempo` 对主讲与同伴分别做 `1.08--1.18×` 无损 `atempo` 节奏收紧，保持原音高与自然换气。
+3. **几何单愿望构造**：每条辅助线必须先说出当前唯一缺口（例如“缺一个与已知角互补的等腰顶角”），再落下对应作图，杜绝“神秘天降辅助线”。
+4. **配音前零历史独立盲审**：大批量合成配音与渲染动画前，用零上下文独立评审模型站在目标学习者视角盲读全稿，清零跳步、超纲符号或结论剧透等 P0 问题后再进入算力生产。

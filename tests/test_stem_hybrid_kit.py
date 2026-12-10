@@ -16,16 +16,19 @@ class UnicodeMathGateTests(unittest.TestCase):
         self.assertEqual(shk.unicode_math_to_latex("2²⁰²⁷"), "2^{2027}")
         self.assertEqual(shk.unicode_math_to_latex("(2³)⁶⁷⁵"), "(2^{3})^{675}")
         self.assertEqual(shk.unicode_math_to_latex("(-1)²⁰²⁷"), "(-1)^{2027}")
+        self.assertEqual(shk.unicode_math_to_latex("((a+b)/2)²"), "((a+b)/2)^{2}")
+        self.assertEqual(shk.unicode_math_to_latex("(0-(-3))²"), "(0-(-3))^{2}")
+        self.assertEqual(shk.unicode_math_to_latex("(x²+1)³"), "(x^{2}+1)^{3}")
         self.assertEqual(shk.unicode_math_to_latex("H₂O"), "H_{2}O")
         self.assertEqual(shk.unicode_math_to_latex("SO₄²⁻"), "SO_{4}^{2-}")
         self.assertEqual(shk.unicode_math_to_latex("(mod 7)"), r"(\text{mod }\,7)")
 
     def test_tokenize_math_text_splits_prose_and_formulas(self):
-        tokens = shk.tokenize_math_text("求 2²⁰²⁷ 除以 7，因为 (2³)⁶⁷⁵ 满足 (mod 7) 且 H₂O 不变")
+        tokens = shk.tokenize_math_text("求 2²⁰²⁷ 除以 7，因为 (2³)⁶⁷⁵ 与 ((a+b)/2)² 满足 (mod 7) 且 H₂O 不变")
         tex_vals = [t["value"] for t in tokens if t["type"] == "tex"]
         self.assertEqual(
             tex_vals,
-            ["2^{2027}", "(2^{3})^{675}", r"(\text{mod }\,7)", "H_{2}O"],
+            ["2^{2027}", "(2^{3})^{675}", "((a+b)/2)^{2}", r"(\text{mod }\,7)", "H_{2}O"],
         )
         self.assertEqual(shk.tokenize_math_text(""), [])
 
@@ -170,6 +173,62 @@ class CfrAndOverlayPlannerTests(unittest.TestCase):
         data = json.loads(r.stdout)
         self.assertTrue(data["dry_run"])
         self.assertIn("overlay=x=72:y=112", data["filter_complex"])
+        self.assertIn("-chunk_duration", data["command"])
+
+
+class VoiceTempoAndMoovCompactionTests(unittest.TestCase):
+    def test_build_atempo_chain_and_rejects_invalid_speeds(self):
+        self.assertEqual(shk.build_atempo_chain(1.0), "")
+        self.assertEqual(shk.build_atempo_chain(1.10), "atempo=1.1000")
+        self.assertEqual(shk.build_atempo_chain(1.18), "atempo=1.1800")
+        self.assertEqual(shk.build_atempo_chain(2.5), "atempo=2.0000,atempo=1.2500")
+
+        for bad in (0, -1.2, 0.49, 4.1, float("nan"), float("inf"), True):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                shk.build_atempo_chain(bad)
+
+    def test_tune_voice_tempo_dry_run_and_cli_rejection(self):
+        res = shk.tune_voice_tempo(Path("in.wav"), Path("out.wav"), speed=1.16, dry_run=True)
+        self.assertEqual(res["atempo_chain"], "atempo=1.1600")
+        self.assertIn("-af", res["command"])
+
+        r_ok = subprocess.run(
+            [sys.executable, str(SCRIPT), "tune-tempo", "in.wav", "-o", "out.wav", "--speed", "1.14", "--dry-run"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+        self.assertEqual(json.loads(r_ok.stdout)["atempo_chain"], "atempo=1.1400")
+
+        # Anti-example: speed out of safe bounds must fail CLI with non-zero exit code.
+        r_bad = subprocess.run(
+            [sys.executable, str(SCRIPT), "tune-tempo", "in.wav", "-o", "out.wav", "--speed", "5.0", "--dry-run"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r_bad.returncode, 1)
+
+        # Anti-example: missing source file without dry-run must raise FileNotFoundError.
+        with self.assertRaises(FileNotFoundError):
+            shk.tune_voice_tempo(Path("/nonexistent/voice.wav"), Path("out.wav"), speed=1.12, dry_run=False)
+
+    def test_compact_mp4_moov_dry_run_and_anti_examples(self):
+        res = shk.compact_mp4_moov(Path("ep.mp4"), Path("ep.mp4"), chunk_duration_us=500000, dry_run=True)
+        self.assertTrue(res["in_place"])
+        self.assertIn("-chunk_duration", res["command"])
+        self.assertIn("+faststart+use_metadata_tags", res["command"])
+
+        r_ok = subprocess.run(
+            [sys.executable, str(SCRIPT), "compact-moov", "in.mp4", "-o", "out.mp4", "--chunk-us", "500000", "--dry-run"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+        self.assertEqual(json.loads(r_ok.stdout)["chunk_duration_us"], 500000)
+
+        for bad_us in (0, -100, 99999, 20000000, True):
+            with self.subTest(bad_us=bad_us), self.assertRaises(ValueError):
+                shk.compact_mp4_moov(Path("in.mp4"), Path("out.mp4"), chunk_duration_us=bad_us, dry_run=True)
+
+        with self.assertRaises(FileNotFoundError):
+            shk.compact_mp4_moov(Path("/nonexistent/ep.mp4"), Path("out.mp4"), dry_run=False)
 
 
 if __name__ == "__main__":

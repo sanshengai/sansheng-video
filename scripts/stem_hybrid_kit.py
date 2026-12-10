@@ -30,8 +30,7 @@ SCRIPT_CHAR_RE = re.compile(f"[{re.escape(UNICODE_SCRIPT_CHARS)}]+")
 # Math expression tokenizer for Chinese/English mixed subtitles, titles, and recap cards.
 MATH_TOKEN_RE = re.compile(
     r"(?:"
-    r"\([0-9a-zA-Z\-]+[⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ]+\)[⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ]+"
-    r"|\(\-\d+\)[⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ]+"
+    r"\((?:[^()\s]|\([^()\s]*\))+\)[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿⁱ]+"
     r"|\-?[0-9a-zA-Z]+(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿⁱ]+|[₀₁₂₃₄₅₆₇₈₉ₐₑₒₓ]+)+(?:[0-9a-zA-Z]+(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿⁱ]+|[₀₁₂₃₄₅₆₇₈₉ₐₑₒₓ]+)*)*"
     r"|\(mod\s*\d+\)"
     r"|\bmod\s*\d+\b"
@@ -65,17 +64,13 @@ def unicode_math_to_latex(token: str) -> str:
         num = re.search(r"\d+", tok).group(0)
         return rf"\text{{mod }}\,{num}"
 
-    m_nested = re.fullmatch(
-        r"\(([0-9a-zA-Z\-]+)([⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ]+)\)([⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ]+)", tok
+    m_paren = re.fullmatch(
+        r"\(((?:[^()\s]|\([^()\s]*\))+)\)([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿⁱ]+)", tok
     )
-    if m_nested:
-        base, e1, e2 = m_nested.groups()
-        return f"({base}^{{{e1.translate(SUP_TO_ASCII)}}})^{{{e2.translate(SUP_TO_ASCII)}}}"
-
-    m_neg = re.fullmatch(r"\((\-\d+)\)([⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ]+)", tok)
-    if m_neg:
-        base, exp = m_neg.groups()
-        return f"({base})^{{{exp.translate(SUP_TO_ASCII)}}}"
+    if m_paren:
+        inner, outer_exp = m_paren.groups()
+        inner_tex = unicode_math_to_latex(inner) if SCRIPT_CHAR_RE.search(inner) else inner
+        return f"({inner_tex})^{{{outer_exp.translate(SUP_TO_ASCII)}}}"
 
     # Generic base with sequential superscript / subscript runs (supports H₂O, v₀, x², 2²⁰²⁷, SO₄²⁻).
     out: list[str] = []
@@ -415,7 +410,7 @@ def composite_hybrid(
         cmd += ["-c:a", "copy"]
     else:
         cmd += ["-an"]
-    cmd += ["-movflags", "+faststart+use_metadata_tags", "-shortest", str(output_mp4)]
+    cmd += ["-movflags", "+faststart+use_metadata_tags", "-chunk_duration", "500000", "-shortest", str(output_mp4)]
 
     if not dry_run:
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -424,7 +419,115 @@ def composite_hybrid(
 
 
 # ---------------------------------------------------------------------------
-# 5. CLI Entrypoint
+# 5. Per-speaker lossless tempo tuning & post-metadata moov compaction
+# ---------------------------------------------------------------------------
+
+def build_atempo_chain(speed: float) -> str:
+    """Build a pitch-preserving FFmpeg atempo filter chain for speeds in [0.5, 4.0].
+
+    Returns empty string when speed is effectively 1.0 (no filter needed).
+    """
+    import math
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not math.isfinite(speed):
+        raise ValueError(f"非法语速倍率：{speed}")
+    sp = float(speed)
+    if sp < 0.5 or sp > 4.0:
+        raise ValueError(f"语速倍率超出安全范围 [0.5, 4.0]：{sp}")
+    if abs(sp - 1.0) < 1e-4:
+        return ""
+
+    stages: list[str] = []
+    rem = sp
+    while rem > 2.0:
+        stages.append("atempo=2.0000")
+        rem /= 2.0
+    stages.append(f"atempo={rem:.4f}")
+    return ",".join(stages)
+
+
+def tune_voice_tempo(
+    src_audio: Path,
+    dst_audio: Path,
+    *,
+    speed: float,
+    sample_rate: int = 24000,
+    channels: int = 1,
+    dry_run: bool = False,
+) -> dict[str, object]:
+    """Adjust a voice clip's pacing without pitch distortion via FFmpeg atempo."""
+    if not str(src_audio).strip() or not str(dst_audio).strip():
+        raise ValueError("输入与输出音频路径不能为空")
+    if sample_rate <= 0 or channels <= 0:
+        raise ValueError(f"非法音频参数：sample_rate={sample_rate}, channels={channels}")
+    chain = build_atempo_chain(speed)
+    if not dry_run and not src_audio.is_file():
+        raise FileNotFoundError(f"缺少源音频文件：{src_audio}")
+
+    cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(src_audio)]
+    if chain:
+        cmd += ["-af", chain]
+    cmd += ["-ar", str(sample_rate), "-ac", str(channels), "-c:a", "pcm_s16le", str(dst_audio)]
+
+    if not dry_run:
+        dst_audio.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(cmd, check=True)
+    return {
+        "src": str(src_audio),
+        "dst": str(dst_audio),
+        "speed": round(float(speed), 4),
+        "atempo_chain": chain,
+        "command": cmd,
+        "dry_run": dry_run,
+    }
+
+
+def compact_mp4_moov(
+    src_mp4: Path,
+    dst_mp4: Path,
+    *,
+    chunk_duration_us: int = 500000,
+    dry_run: bool = False,
+) -> dict[str, object]:
+    """Losslessly remux an MP4 with chunked interleaving so the faststart moov atom stays compact.
+
+    Preserves all container metadata tags (`-map_metadata 0 -movflags +faststart+use_metadata_tags`).
+    Supports in-place compaction (`src_mp4 == dst_mp4`) via atomic temp file swap.
+    """
+    if not str(src_mp4).strip() or not str(dst_mp4).strip():
+        raise ValueError("输入与输出视频路径不能为空")
+    if isinstance(chunk_duration_us, bool) or not isinstance(chunk_duration_us, int) or chunk_duration_us < 100000 or chunk_duration_us > 10000000:
+        raise ValueError(f"chunk_duration_us 必须在 [100000, 10000000] 微秒内：{chunk_duration_us}")
+    if not dry_run and not src_mp4.is_file():
+        raise FileNotFoundError(f"缺少待整理的视频文件：{src_mp4}")
+
+    in_place = src_mp4.resolve() == dst_mp4.resolve() if not dry_run else (str(src_mp4) == str(dst_mp4))
+    target = dst_mp4.with_suffix(".moovtmp.mp4") if in_place else dst_mp4
+    cmd = [
+        "ffmpeg", "-v", "error", "-y",
+        "-i", str(src_mp4),
+        "-c", "copy",
+        "-map_metadata", "0",
+        "-movflags", "+faststart+use_metadata_tags",
+        "-chunk_duration", str(chunk_duration_us),
+        str(target),
+    ]
+    if not dry_run:
+        dst_mp4.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(cmd, check=True)
+        if in_place:
+            target.replace(dst_mp4)
+    return {
+        "src": str(src_mp4),
+        "dst": str(dst_mp4),
+        "chunk_duration_us": chunk_duration_us,
+        "in_place": in_place,
+        "command": cmd,
+        "dry_run": dry_run,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 6. CLI Entrypoint
 # ---------------------------------------------------------------------------
 
 def _parse_size(raw: str) -> tuple[int, int]:
@@ -473,6 +576,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_comp.add_argument("--start", type=float, required=True, help="Stage start time (s) on shell timeline.")
     p_comp.add_argument("--end", type=float, required=True, help="Stage end time (s) on shell timeline.")
     p_comp.add_argument("--dry-run", action="store_true")
+
+    p_tempo = sub.add_parser("tune-tempo", help="Adjust per-speaker voice pacing losslessly via FFmpeg atempo.")
+    p_tempo.add_argument("src", help="Source voice WAV/audio path.")
+    p_tempo.add_argument("-o", "--output", required=True, help="Output tuned WAV path.")
+    p_tempo.add_argument("--speed", type=float, required=True, help="Playback speed multiplier in [0.5, 4.0] (e.g. 1.15).")
+    p_tempo.add_argument("--sample-rate", type=int, default=24000)
+    p_tempo.add_argument("--channels", type=int, default=1)
+    p_tempo.add_argument("--dry-run", action="store_true")
+
+    p_moov = sub.add_parser("compact-moov", help="Losslessly remux MP4 with chunked interleaving for compact faststart moov.")
+    p_moov.add_argument("src", help="Source MP4 path.")
+    p_moov.add_argument("-o", "--output", required=True, help="Output MP4 path (may equal src for atomic in-place).")
+    p_moov.add_argument("--chunk-us", type=int, default=500000, help="Interleaving chunk duration in microseconds (default 500000).")
+    p_moov.add_argument("--dry-run", action="store_true")
 
     args = parser.parse_args(argv)
     try:
@@ -527,6 +644,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                 offset=args.offset,
                 start_s=args.start,
                 end_s=args.end,
+                dry_run=args.dry_run,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.cmd == "tune-tempo":
+            res = tune_voice_tempo(
+                Path(args.src),
+                Path(args.output),
+                speed=args.speed,
+                sample_rate=args.sample_rate,
+                channels=args.channels,
+                dry_run=args.dry_run,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.cmd == "compact-moov":
+            res = compact_mp4_moov(
+                Path(args.src),
+                Path(args.output),
+                chunk_duration_us=args.chunk_us,
                 dry_run=args.dry_run,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))

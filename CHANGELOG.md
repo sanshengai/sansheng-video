@@ -2,6 +2,16 @@
 
 ## [未发布]
 
+升级数理混血双引擎工具链与紧凑思维推演规范：支持多层嵌套括号幂次公式自动转离线 KaTeX、新增分角色无损 `atempo` 语速微调与 `moov` 紧凑重封装工具，并沉淀大批量数理推导视频的六幕无剧透节奏与配音前零历史盲审实践；所有既有命令完全向后兼容。
+
+**新增**
+- **分角色无损语速微调（`stem_hybrid_kit.py tune-tempo`）**：通过 `build_atempo_chain()` 与 `tune_voice_tempo()` 对双人/多角色配音分别执行 `0.5--4.0×` 保持原音高的 `atempo` 节奏收紧（超 `2.0×` 自动串接多级滤镜，附正反例与越界拒收单测）。
+- **元数据后 `moov` 紧凑重封装（`stem_hybrid_kit.py compact-moov`）**：针对 5--9 分钟 30fps 长推导视频在写入容器元数据后 `moov` 原子易超 512 KB 的流媒体首帧瓶颈，提供无损 `-c copy -map_metadata 0 -movflags +faststart+use_metadata_tags -chunk_duration 500000` 封装与安全原地替换；`composite` 命令同步默认启用 `-chunk_duration 500000`。
+
+**改进**
+- **嵌套括号幂次公式识别（`stem_hybrid_kit.py`）**：扩展 `MATH_TOKEN_RE` 与 `unicode_math_to_latex()`，正确识别并转换 `((a+b)/2)²`、`(0-(-3))²`、`(x²+1)³` 等含一层嵌套括号与内部上下标的复合表达式，避免渲染前裸 Unicode 闸门误漏。
+- **紧凑思维推演手册沉淀（`references/stem-animation.md`）**：新增「紧凑思维推演节奏与双人配音实战要点」，汇总六幕无剧透推演弧、去捧哏聪明同伴人设、几何单愿望辅助线构造、配音前零历史独立盲审与后期 `moov` 膨胀避坑经验。
+
 ## [3.0.0] -- 2026-12-10
 
 ⚠ **破坏性架构重构（v3.0.0）**：从上到下重塑整个 Skill 架构，将历史堆叠的 35 份参考文档（299 KB）精简重构为 **9 份严格正交、单真源、零矛盾的核心手册（~40 KB）**，彻底移除 ~1.3 MB 零调用的第三方目录与失败实验包袱，释放前沿大模型的导演与创作能动性；全部 14 个对外核心确定性工具脚本（`lint_video_prompt.py`、`qa_delivery.py`、`export_web_delivery.py`、`export_covers.py`、`compile_remake_plan.py`、`audit_svg_dom_layout.mjs`、`validate_edl.py`、`assemble_edl.py`、`stem_hybrid_kit.py` 等）保持接口向后兼容。
