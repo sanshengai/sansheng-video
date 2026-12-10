@@ -2,6 +2,8 @@
 
 ## [未发布]
 
+## [3.0.0] -- 2026-12-10
+
 ⚠ **破坏性架构重构（v3.0.0）**：从上到下重塑整个 Skill 架构，将历史堆叠的 35 份参考文档（299 KB）精简重构为 **9 份严格正交、单真源、零矛盾的核心手册（~40 KB）**，彻底移除 ~1.3 MB 零调用的第三方目录与失败实验包袱，释放前沿大模型的导演与创作能动性；全部 14 个对外核心确定性工具脚本（`lint_video_prompt.py`、`qa_delivery.py`、`export_web_delivery.py`、`export_covers.py`、`compile_remake_plan.py`、`audit_svg_dom_layout.mjs`、`validate_edl.py`、`assemble_edl.py`、`stem_hybrid_kit.py` 等）保持接口向后兼容。
 
 **⚠ 破坏性变更与迁移说明**
