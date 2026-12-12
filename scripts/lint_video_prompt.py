@@ -223,7 +223,7 @@ FLOW_BARE_BODY_RE = re.compile(
     r"\bbare\s+(?:[\w'-]+\s+){0,2}(?:wrist|arm|leg|foot|feet|ankle|shoulder|neck|skin|chest|back|hand|knee)s?\b",
     re.I,
 )
-FLOW_YOUTH_WORD_RE = re.compile(r"\b(?:girls?|boys?)\b", re.I)
+FLOW_YOUTH_WORD_RE = re.compile(r"\b(?:girls?|boys?|new\s+students?|freshm[ae]n)\b", re.I)
 FLOW_SCHOOL_UNIFORM_RE = re.compile(
     r"\b(?:uniform|tracksuit|campus|classroom|schoolyard|gym|pe\s+class|homeroom|student|classmate)s?\b",
     re.I,
@@ -233,6 +233,22 @@ FLOW_LITERAL_FX_METAPHOR_RE = re.compile(
     r"\b(?:rainbow\s+(?:arc|trail|streak|curve)|shooting[\s-]+star\s+(?:arc|trail)|"
     r"glowing\s+(?:arc|trail|aura|streak)|sparkl(?:e|ing)\s+(?:arc|trail|aura)|"
     r"lightning\s+(?:arc|trail|streak)|color(?:ed)?\s+streak)\b",
+    re.I,
+)
+# 6. Spoken dialogue extractor for Flow prompts ("Dialogue: Speaker says: <text> Only/Hold/Audio...")
+FLOW_DIALOGUE_EXTRACT_RE = re.compile(
+    r"\b(?:says?|asks?|whispers?|replies?|shouts?|speaks?)\s*:\s*(.+?)"
+    r"(?=\s+(?:Only\s+(?:active\s+speaker|[A-Z][\w'-]*)\s+moves?\s+lips|Hold\s+|Guard\s*:|Audio\s*:)|$)",
+    re.I | re.S,
+)
+_HONORIFIC_ABBR_RE = re.compile(r"\b(?:Mr|Mrs|Ms|Dr|Prof|St)\.", re.I)
+FLOW_SENTENCE_PAUSE_RE = re.compile(r"(?:\.\.\.|…|[.!?])")
+# 7. Literal numbered signage or calendar dates in visual action prose (often hallucinated as garbled text on props/glass)
+FLOW_LITERAL_SIGN_OR_DATE_RE = re.compile(
+    r"\b(?:"
+    r"(?:Station|Platform|Gate|Room|Bus|Exit|Track|Line|Building|Hall)\s+\d{1,3}\b"
+    r"|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:st|nd|rd|th)?\b"
+    r")",
     re.I,
 )
 
@@ -461,6 +477,46 @@ def _check_flow_gates(shot: dict, combined: str, mode: str) -> list[dict]:
                 "message": (
                     f"Flow prompt uses figurative FX phrase '{m_fx.group(0)}' which may paint literal cartoon trails/auras; "
                     "describe literal geometry ('clean high parabolic trajectory through plain clear sky') or set allow_vfx=true."
+                ),
+            })
+
+    # F9. Short-clip multi-sentence dialogue pacing warning (<=4.5s clips with >=3 sentence-ending pauses often truncate tail words)
+    raw_dur = shot.get("segment_duration_s")
+    if raw_dur is None:
+        raw_dur = shot.get("duration") if shot.get("duration") is not None else shot.get("duration_s")
+    dur_val: float | None = None
+    if raw_dur is not None and not isinstance(raw_dur, bool):
+        try:
+            dur_val = float(raw_dur)
+        except (TypeError, ValueError):
+            dur_val = None
+    if dur_val is not None and 0 < dur_val <= 4.5:
+        m_dlg = FLOW_DIALOGUE_EXTRACT_RE.search(combined)
+        if m_dlg:
+            spoken = _HONORIFIC_ABBR_RE.sub("Ms", m_dlg.group(1).strip())
+            pauses = FLOW_SENTENCE_PAUSE_RE.findall(spoken)
+            if len(pauses) >= 3:
+                findings.append({
+                    "code": "flow_short_dialogue_pause_risk",
+                    "severity": "warning",
+                    "message": (
+                        f"Flow {dur_val:g}s clip contains {len(pauses)} sentence-ending pauses inside dialogue; "
+                        "multiple full-stop pauses in <=4s clips often truncate final words — consider comma-connected phrasing or a 5-6s clip."
+                    ),
+                })
+
+    # F10. Literal numbered signs or calendar dates in non-dialogue action prose (often hallucinated as garbled text on props/glass)
+    if not shot.get("allow_text"):
+        visual_only = FLOW_DIALOGUE_EXTRACT_RE.sub(" ", combined)
+        visual_clean = strip_negated_clauses(visual_only)
+        m_sign = FLOW_LITERAL_SIGN_OR_DATE_RE.search(visual_clean)
+        if m_sign:
+            findings.append({
+                "code": "flow_literal_sign_or_date_risk",
+                "severity": "warning",
+                "message": (
+                    f"Flow action prose mentions literal label/date '{m_sign.group(0)}' outside dialogue, which may render "
+                    "garbled text on blank signs or glass; describe a visually blank surface or set allow_text=true."
                 ),
             })
 

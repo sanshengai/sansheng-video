@@ -455,6 +455,92 @@ def test_flow_secondary_minor_and_literal_fx_warnings_with_mutations():
         assert "flow_literal_fx_metaphor_risk" not in {x["code"] for x in lvp.lint_shot_prompt(bad_fx, mode="flow-i2v")}
 
 
+def test_flow_short_dialogue_pauses_and_literal_sign_date_warnings_with_mutations():
+    # Empty input remains empty
+    assert lvp.lint_shot_prompt({}, mode="flow-i2v") == []
+
+    # F7 extended: "new student" + uniform triggers warning; neutral "arriving classmate" + blazer does not
+    bad_new_student = {
+        "raw_prompt": "Start frame locked as frame 1. In her new uniform, New student A turns toward Ling and asks: Which way is the school?",
+    }
+    assert any(
+        x["code"] == "flow_minor_false_positive_risk" and x["severity"] == "warning"
+        for x in lvp.lint_shot_prompt(bad_new_student, mode="flow-i2v")
+    )
+    ok_classmate = {
+        "raw_prompt": "Start frame locked as frame 1. In a crisp dark blazer, the arriving classmate turns toward Ling and asks: Which way is the school?",
+    }
+    assert "flow_minor_false_positive_risk" not in {x["code"] for x in lvp.lint_shot_prompt(ok_classmate, mode="flow-i2v")}
+
+    # F9: <=4.5s clip with >=3 sentence-ending pauses in dialogue warns; comma-connected 4s and 6s multi-sentence pass cleanly
+    bad_4s_choppy = {
+        "segment_duration_s": 4,
+        "raw_prompt": (
+            "Start frame locked as frame 1. Yu glances toward Bo off-frame right. "
+            "Dialogue: Yu (warm female voice) says: Yu. Checked. Short. But true. "
+            "Only Yu moves lips; Lu stays silent. Audio: light breeze; no music."
+        ),
+    }
+    assert any(
+        x["code"] == "flow_short_dialogue_pause_risk" and x["severity"] == "warning"
+        for x in lvp.lint_shot_prompt(bad_4s_choppy, mode="flow-i2v")
+    )
+    ok_4s_comma = dict(
+        bad_4s_choppy,
+        raw_prompt=(
+            "Start frame locked as frame 1. Yu glances toward Bo off-frame right. "
+            "Dialogue: Yu (warm female voice) says: Yu, checked, short, but true! "
+            "Only Yu moves lips; Lu stays silent. Audio: light breeze; no music."
+        ),
+    )
+    assert "flow_short_dialogue_pause_risk" not in {x["code"] for x in lvp.lint_shot_prompt(ok_4s_comma, mode="flow-i2v")}
+    ok_6s_multi = dict(bad_4s_choppy, segment_duration_s=6)
+    assert "flow_short_dialogue_pause_risk" not in {x["code"] for x in lvp.lint_shot_prompt(ok_6s_multi, mode="flow-i2v")}
+    # Honorifics like "Ms." must not inflate pause count on a 4s clip
+    ok_4s_honorific = {
+        "segment_duration_s": 4,
+        "raw_prompt": "Start frame locked as frame 1. Dialogue: Maya says: Ms. Chen called. Ready! Only Maya moves lips.",
+    }
+    assert "flow_short_dialogue_pause_risk" not in {x["code"] for x in lvp.lint_shot_prompt(ok_4s_honorific, mode="flow-i2v")}
+
+    # F10: literal sign number or calendar date in visual action warns; inside dialogue or with allow_text=True does NOT warn
+    bad_sign = {
+        "raw_prompt": "Start frame locked as frame 1. Bo leans near the Station 5 signpost as sunlight breaks across the promenade.",
+    }
+    bad_date = {
+        "raw_prompt": "Start frame locked as frame 1. Early sunlight glints across the record shop glass on September 1 while Ling jogs past.",
+    }
+    assert any(
+        x["code"] == "flow_literal_sign_or_date_risk" and x["severity"] == "warning"
+        for x in lvp.lint_shot_prompt(bad_sign, mode="flow-i2v")
+    )
+    assert any(
+        x["code"] == "flow_literal_sign_or_date_risk" and x["severity"] == "warning"
+        for x in lvp.lint_shot_prompt(bad_date, mode="flow-i2v")
+    )
+    ok_spoken_date = {
+        "raw_prompt": (
+            "Start frame locked as frame 1. Standing beside a plain blank metal signpost, Bo looks at Lu. "
+            "Dialogue: Bo says: Meet at Station 5 on September 1. Only Bo moves lips."
+        ),
+    }
+    assert "flow_literal_sign_or_date_risk" not in {x["code"] for x in lvp.lint_shot_prompt(ok_spoken_date, mode="flow-i2v")}
+    assert "flow_literal_sign_or_date_risk" not in {
+        x["code"] for x in lvp.lint_shot_prompt(dict(bad_sign, allow_text=True), mode="flow-i2v")
+    }
+    # Non-flow mode must not trigger F9/F10
+    assert "flow_short_dialogue_pause_risk" not in {x["code"] for x in lvp.lint_shot_prompt(bad_4s_choppy, mode="r2v-dialogue")}
+    assert "flow_literal_sign_or_date_risk" not in {x["code"] for x in lvp.lint_shot_prompt(bad_sign, mode="i2v-action")}
+
+    # Mutation proofs
+    never = re.compile(r"(?!x)x")
+    with mock.patch.object(lvp, "FLOW_SENTENCE_PAUSE_RE", never):
+        assert "flow_short_dialogue_pause_risk" not in {x["code"] for x in lvp.lint_shot_prompt(bad_4s_choppy, mode="flow-i2v")}
+    with mock.patch.object(lvp, "FLOW_LITERAL_SIGN_OR_DATE_RE", never):
+        assert "flow_literal_sign_or_date_risk" not in {x["code"] for x in lvp.lint_shot_prompt(bad_sign, mode="flow-i2v")}
+
+
+
 
 
 

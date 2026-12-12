@@ -2,6 +2,12 @@
 
 ## [未发布]
 
+强化 Google Flow 短镜对白与字面标牌前置预警并减少独立看图评审误报，全部新增预检均为非阻断提示且完全向后兼容。
+
+**改进**
+- **Flow 提示词预检新增两项非阻断提醒（`scripts/lint_video_prompt.py`）**：① 4 秒短镜对白含 3 处以上句末停顿标点时提示 `flow_short_dialogue_pause_risk`（防长停顿吞尾词，自动豁免 `Ms./Mr.` 等敬称缩写）；② 非对白动作描述出现字面站名编号或日历日期（如 `Station 5` / `September 1`）时提示 `flow_literal_sign_or_date_risk`（对白段豁免，支持 `allow_text=true` 显式放行）；同时将 `new student / freshman` 搭配校服词纳入 `flow_minor_false_positive_risk` 预警。
+- **独立看图评审区分“叙事盲审”与“客观事实表”（`references/delivery-and-qa.md`、`references/ai-video.md`）**：明确单镜/成片抽帧核验附外貌-人名对照、联系表角标与特设道具说明，疑似边缘裁切先抽 1 张原片帧核实再重渲；整集单镜可按 2–3 镜成组并行复核以控 token 开销。
+
 ## [3.3.2] -- 2026-12-12
 
 校准 Google Flow 批量运行的浏览器模式默认建议，避免长时间连续任务在纯无头模式下触发风控，原有命令与参数完全向后兼容。
