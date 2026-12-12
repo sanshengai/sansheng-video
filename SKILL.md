@@ -3,7 +3,7 @@ name: sansheng-video
 description: 制作或修改视频、按反馈改稿、确认模板后批量出片：宣传片、知识/数理/代码动画、AI 生成短片与参考片复刻换品、真人口播与录屏剪辑、配音配乐字幕、封面与流媒体成片交付。仅拆解研究他人成片交分析类 Skill，纯静图交图像类 Skill。
 metadata:
   author: sanshengai
-  version: "3.3.1"
+  version: "3.3.2"
   compatibility: Python >=3.10, Node >=22, FFmpeg and HyperFrames 0.8.72; optional Playwright for browser checks, NumPy/Pillow for delivery QA, ManimGX/KaTeX for hybrid STEM
 ---
 
