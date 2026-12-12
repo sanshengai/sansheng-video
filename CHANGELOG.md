@@ -2,6 +2,11 @@
 
 ## [未发布]
 
+校准 Google Flow 批量运行的浏览器模式默认建议，避免长时间连续任务在纯无头模式下触发风控，原有命令与参数完全向后兼容。
+
+**修复**
+- **校正批量默认模式建议（`references/ai-adapters.md`）**：基于连续多波次实测，明确 `omni-1.2` 720p I2V 批量任务默认使用屏外有头模式（`headed` + Windows `WS_EX_TOOLWINDOW` 任务栏与切换器隐身）以维持高 reCAPTCHA 信任分；纯 `headless` 在连续约 10 镜后易触发 `PUBLIC_ERROR_UNUSUAL_ACTIVITY`，仅保留为短测可选模式。
+
 ## [3.3.1] -- 2026-12-12
 
 补充 Google Flow 批量生产的静默后台运行与上传稳定性规范，原有命令与工作流完全向后兼容。
