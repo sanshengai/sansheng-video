@@ -2,6 +2,13 @@
 
 ## [未发布]
 
+补充 Google Flow 批量生产的静默后台运行与上传稳定性规范，原有命令与工作流完全向后兼容。
+
+**改进**
+- **无头与任务栏隐身双模实操（`references/ai-adapters.md`）**：明确 `omni-1.2` 720p I2V 批量任务可优先尝试纯 `headless` 持久会话实现零窗口与零任务栏占用，遇风控时平滑回退屏外有头模式并配合 `WS_EX_TOOLWINDOW` 隐藏任务栏入口。
+- **Windows 后台防闪框与防休眠规范（`references/ai-adapters.md`）**：补全 `pythonw.exe` 入口、子进程 `ffprobe`/`ffmpeg` 附加 `CREATE_NO_WINDOW` 消除每镜命令行黑框闪烁，以及长波次 `SetThreadExecutionState` 防休眠断流约定。
+- **高分辨率首帧暂存压缩防超时（`references/ai-adapters.md`）**：明确对超过 500 KB 的无损 PNG 在上传暂存层按目标分辨率转为高质量 JPEG（不修改原锚点图），避免代理链路上传触发 60 秒接口超时。
+
 ## [3.3.0] -- 2026-12-12
 
 系列视频可以先看成片、用自然语言反馈，再按确认的模板批量出片。
