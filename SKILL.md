@@ -9,14 +9,14 @@ metadata:
 
 # Video · 单入口视频制作内核
 
-> **总哲学：铁血卡终态，松绑中间过程。** 本 Skill 只规定清晰的分流路由、模型猜不到的真实平台/工程深坑，以及人眼盯不住的确定性代码门禁；不替前沿大模型微操构图、文风或常识性创意。**每条任务只进 1 条主线，只读对应手册（最多 2 跳），绝不把代码动画与 AI 视频的规则混用。**
+先看交付范围。整片共用一条主时间线，局部镜头可按需组合技法。例如在录屏中插入几何推导，动画只提供对应时段的画面。节奏、留白与叙事由作品决定。
 
 ## 第一步：配置与三线路由
 
-1. **读可选 Profile**：每次新会话或接手旧工程，先在 Skill 根目录执行 `python3 setup.py --show-profile`。返回配置时，按其 `root` 读取 `context_file`（涉及素材库时再读 `media_library.usage`）；未配置时使用项目自选中性视觉。
-2. **三选一进主线**（只读对应行文件，其余不要加载）：
+1. 局改先定位工程和影响段。需要作者偏好或开始生产时，在 Skill 根执行 `python3 setup.py --show-profile`。按 `root` 选择 `context_file` 对应部分，取素材才读 `media_library.usage`。未配置时依项目选风格。
+2. 按主要交付选择主线，跨技法只补读相关段落。
 
-| 主线 | 适用场景 | 必读手册（最多 2 份） | 按需专项 |
+| 主线 | 适用场景 | 主手册 | 按需专项 |
 |---|---|---|---|
 | **路线 A · AI 生成视频** | 逐镜短片、动漫短剧、绘本/历史动画、参考片复刻与换品换人（Google Flow / Muse / Grok / Seedance / 可灵 / Veo / Sora 等） | [ai-video.md](references/ai-video.md)、[ai-adapters.md](references/ai-adapters.md) | 复刻与局部元素替换加读 [remake-swap.md](references/remake-swap.md) |
 | **路线 B · 代码与数理动画** | 文章/课程转视频、产品宣传片、真实网页演示、数理化公式与几何动画 | [code-animation.md](references/code-animation.md) | 数理推导与 ManimGX 混血双引擎加读 [stem-animation.md](references/stem-animation.md) |
@@ -42,7 +42,8 @@ metadata:
 | 终态检查 | 适用路线 | 确定性证据 / 工具 |
 |---|---|---|
 | 完整解码，画幅、帧率、时长、音轨与制作单一致 | 全部 | `ffprobe` / 渲染回执 |
-| 成片响度在平台目标 ±1 LU 内，真峰值 ≤ −1.0 dBTP | 全部 | `qa_delivery.py` |
+| 响度在平台目标 ±1 LU 内，真峰值 ≤ −1.0 dBTP，缺轨即失败 | 计划有声 | `qa_delivery.py` |
+| 允许无音轨，核对意外声音。意图未明时先核制作单，不自动补音 | 计划无声或待核 | 轨道与制作单 |
 | 首帧完整构图；需发布成片随本集一次产出在线播放版与横竖 WebP 封面 | 全部（发布片） | `export_web_delivery.py --check-only`、`export_covers.py --check-only` |
 | 路线 A 提示词零硬错、单镜无切镜/塌陷、跨镜视觉连续 | 路线 A | `lint_video_prompt.py`、`audit_clip_stability.py`、抽帧联系表 |
 | 路线 B 唯一时间源合法、可读性与 DOM/SVG 几何无碰撞、声音全部入轨 | 路线 B | `production_timeline.py validate`、`check_readability.py`、`audit_svg_dom_layout.mjs`、`render_production.py` |
