@@ -19,6 +19,10 @@
 
 > **能力边界**：本包是面向 Agent 的制作规范与确定性工具集，不捆绑付费视频/配音/上传 API，也不替作者做最终审美签收；公开核心无固定作者水印，品牌与私有素材通过可选 `profile` 注入。
 
+## 确认样片后批量制作
+
+先看完整样片，用自然语言说出修改意见。Agent 记录每次改动，支持撤销和重做。模板确认后，图解系列可按同一规则批量出片。内置 17 种画面组件，检查数据引用、字幕读速和横竖排版，重跑时复用核验过的成片。详见[系列制作与示例](references/series.md)。
+
 ## 30 秒离线试跑（零 API 密钥）
 
 [时间线示例](examples/timeline.json)、[EDL 示例](examples/edl.json) 与 [参考片复刻换品最小示例](examples/remake-minimal/README.md) 均为脱敏合成输入。无需任何密钥即可体验参考片槽位替换、提示词硬拦截与离线拉幕对照工作台：
@@ -89,6 +93,8 @@ python3 setup.py --check --runtime /path/to/project/node_modules/hyperframes --b
 <img src="assets/qrcode-gongzhonghao.png" alt="微信公众号：叁笙早安AI" width="180">
 
 ## English Guide
+
+[Series production](references/series.md) supports reversible source edits for all three tracks. For explanatory animation, the Agent renders a complete sample, applies feedback and locks the confirmed template before batch rendering. Seventeen treatments share one timeline, with independent caption timing, attributed data, layout checks and resumable per-episode output.
 
 **`sansheng-video` v3.0** is a single-entry, three-track Agent Skill for end-to-end video production, redesigned from the top down to stay lean (~80% less reference bloat, zero contradictory rules) and enforce deterministic gates without micromanaging frontier LLMs:
 

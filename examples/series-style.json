@@ -1,0 +1,6 @@
+{
+  "id": "field-notes", "version": "1", "canvas": [1280, 720],
+  "paper": "#f8f6ef", "ink": "#16282d", "accent": "#096352",
+  "gap": 5, "caption_cps": 9, "scale": 1, "layout": {},
+  "bookends": ["open", "rank"], "audio": false
+}

@@ -6,32 +6,25 @@
 
 固定 HTML 渲染器为 **HyperFrames 0.8.72** + GSAP（需 Node >= 22；本 Skill 不自动下载运行时，首次检查运行 `python3 setup.py --check --runtime <hyperframes目录> --browser <chromium路径>`）。
 
-标准数据流以 `timeline.json` 为唯一真源（最小示例见 `examples/timeline.json`）：
+通用图解与系列出片用[系列制作](series.md)。以下为定制工程的原生入口。在 Skill 根调用脚本并将工程路径指向实际文件。时间线为唯一时间源。旁白、音效与混音命令只在用到时执行。
 
 ```sh
-# 1. 校验唯一时间源并导出派生事件 / 字幕 SRT / 音效触发清单
+# 先导入真实旁白分段证据，再在时间线引用
+python3 scripts/production_narration.py import --record record.json --audio narration.wav --out evidence.json
 python3 scripts/production_timeline.py validate timeline.json
-python3 scripts/production_timeline.py export timeline.json --out derived/
+python3 scripts/check_readability.py timeline.json --brief brief.md --strict-alignment
 
-# 2. 按真实旁白音轨回写分段时长与锚点
-python3 scripts/production_narration.py timeline.json --audio narration/
-
-# 3. 场景声音决策、听审页与自动注入 <audio data-sfx-auto="1">
-python3 scripts/production_sound.py timeline.json --out derived/sound-plan.json
-python3 scripts/generate_sfx_tags.py index.html --manifest derived/production-build.json --cues derived/sound-cues.json --apply
-
-# 4. 可读性与浏览器 DOM/SVG 几何碰撞预检（开渲前必过）
-python3 scripts/check_readability.py timeline.json --brief brief.md [--strict-alignment]
-node scripts/audit_svg_dom_layout.mjs --html index.html [--stage-selector .stage] [--max-stage-height 810]
-
-# 5. 受管渲染（含陈旧输入拦阻与 sound_wiring 核验）与双轨混音
-python3 scripts/render_production.py <project_dir> --out render.mp4
-python3 scripts/mix_production_audio.py render.mp4 --timeline timeline.json --out final.mp4
+# 把 HTML、所有本地脚本、声音文件与素材锁逐一列为依赖
+python3 scripts/production_timeline.py export timeline.json derived/ --dependency index.html
+# 有音效时用实际素材锁注入，随后带完整依赖重导出并加 --refresh
+python3 scripts/generate_sfx_tags.py index.html --manifest "$SFX_LOCK" --cues derived/sound-cues.json --apply
+node scripts/audit_svg_dom_layout.mjs --html index.html --stage-selector .stage
+python3 scripts/render_production.py render --project . --source timeline.json --runtime "$HF" --browser "$CHROME" --output render.mp4 --quality high
+# 需要后期混音时指定真实输入和人声区间
+python3 scripts/mix_production_audio.py --video render.mp4 --narration narration.wav --music music.wav --intervals intervals.json --output final.mp4
 ```
 
-可选确定性检验：
-- 渲染回放稳定性（前向/反向/冷跳转帧哈希一致）：`python3 scripts/check_timeline_seek.py index.html`
-- 局部改版无污染证明（非修改区间像素一致）：`python3 scripts/compare_frames.py old_dir/ new_dir/`
+局部修订分别对新旧工程运行 `python3 scripts/check_timeline_seek.py index.html --out new_dir --browser "$CHROME" --times 0,1,3,5 --root main --size 1280x720`，按实际修改窗口内外选点并匹配真实画幅、时间轴键名。再用 `python3 scripts/compare_frames.py old_dir new_dir --scope 1-3` 验证范围外抽帧。
 
 ## 二、高杠杆工程深坑（模型难以自行猜中）
 

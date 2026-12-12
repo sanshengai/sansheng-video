@@ -54,6 +54,7 @@ CLI：
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 from collections import defaultdict
@@ -364,8 +365,29 @@ def validate_edl(
       而 edl_path 仍缺 → fail（装配必须能定位实体文件）。
     - word_ts 缺：第⑦项内部自行跳过返回 []（无数据不阻塞，沿用旧行为）。
     """
-    scenes = edl.get("scenes", [])
+    def invalid(message):
+        return {"passed": False, "errors": {"structure": [message]},
+                "skipped": {}, "summary": "0/1 checks passed"}
+
+    def finite(x):
+        return type(x) in (int, float) and math.isfinite(x)
+
+    if not isinstance(edl, dict) or "clips" in edl:
+        return invalid("EDL requires scenes (legacy cuts supported), not clips")
+    raw = edl.get("scenes") or edl.get("cuts")
     meta = edl.get("metadata", {})
+    if not isinstance(meta, dict) or not isinstance(raw, list) or not raw:
+        return invalid("metadata must be an object and scenes must be a nonempty list")
+    scenes = []
+    for i, row in enumerate(raw):
+        if not isinstance(row, dict):
+            return invalid(f"scene {i+1} must be an object")
+        source = row.get("source") or row.get("source_file")
+        if not isinstance(source, str) or not source.strip():
+            return invalid(f"scene {i+1} requires source")
+        if not all(finite(row.get(key)) for key in ("source_in", "source_out")):
+            return invalid(f"scene {i+1} requires finite source_in/source_out")
+        scenes.append(dict(row, source=source))
 
     if total_duration is None:
         total_duration = meta.get("total_duration")
@@ -373,6 +395,21 @@ def validate_edl(
         word_ts = meta.get("word_ts")
     if fps is None:
         fps = meta.get("fps", DEFAULT_FPS)
+
+    if not finite(fps) or fps <= 0 or (total_duration is not None and
+                                      (not finite(total_duration) or total_duration <= 0)):
+        return invalid("fps and total_duration must be positive finite numbers")
+    timestamps = [word_ts, *(s.get("word_ts") for s in scenes)]
+    if any(ts is not None and (not isinstance(ts, list) or not all(map(finite, ts))) for ts in timestamps):
+        return invalid("word_ts must contain finite timestamps")
+    if (require_coverage or total_duration is not None or any(timestamps)
+            or any("timeline_start" in s or "timeline_end" in s for s in scenes)):
+        for i, row in enumerate(scenes):
+            a, b = row.get("timeline_start"), row.get("timeline_end")
+            if not finite(a) or not finite(b) or not 0 <= a < b:
+                return invalid(f"scene {i+1} requires a complete positive timeline interval")
+        if scenes[0]["timeline_start"] > .002:
+            return invalid("timeline must begin at zero")
 
     results = {}
     skipped: dict = {}

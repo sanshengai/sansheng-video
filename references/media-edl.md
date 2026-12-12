@@ -13,56 +13,14 @@
 
 ## 二、EDL JSON 协议与执行链
 
-最小可运行示例见 `examples/edl.json`。完整三步命令：
+以 [示例](../examples/edl.json) 为准。放入足够长的本地素材后执行以下命令。
 
 ```sh
-# 1. 九项确定性结构、时长、源文件与词级时间戳校验
-python3 scripts/validate_edl.py edl.json
-
-# 2. 拼接前流兼容性核查（编码、帧率、分辨率、像素格式）
-python3 scripts/check_merge_compat.py clip1.mp4 clip2.mp4
-
-# 3. 三阶段装配（CFR 抽段 → 无缝拼接 → 混音封装）+ 响度归一
-python3 scripts/assemble_edl.py edl.json --out rough.mp4
-python3 scripts/normalize_loudness.py rough.mp4 --platform shipinhao --out final.mp4
+python3 scripts/validate_edl.py examples/edl.json --assemble
+python3 scripts/check_merge_compat.py --from-edl examples/edl.json
+python3 scripts/assemble_edl.py examples/edl.json --out rough.mp4
 ```
 
-### EDL JSON 核心字段契约
-
-```json
-{
-  "schema": "video-edl/1",
-  "fps": 30,
-  "width": 1920,
-  "height": 1080,
-  "clips": [
-    {
-      "id": "c01",
-      "source": "footage/intro.mp4",
-      "in_s": 1.25,
-      "out_s": 6.80,
-      "transition_in": { "kind": "fade", "duration_s": 0.4 },
-      "audio_mode": "keep",
-      "gain_db": 0.0
-    }
-  ],
-  "audio_tracks": [
-    {
-      "id": "bgm",
-      "role": "music",
-      "source": "audio/bed.m4a",
-      "start_s": 0.0,
-      "end_s": 45.0,
-      "lufs": -26.0,
-      "fade_in_s": 0.8,
-      "fade_out_s": 1.2
-    }
-  ]
-}
-```
-
-关键校验规则（`validate_edl.py` 强制执行）：
-- 所有 `source` 文件必须真实存在且经 `ffprobe` 解码有效；`0 <= in_s < out_s <= source_duration`。
-- `clips` 不可为空，`id` 全局唯一；所有时间统一使用秒（浮点），**绝不混用帧号 `start_frame`**。
-- 含词级字幕/切点对齐时，切点不得劈断单词内部；转场重叠时长不得超过相邻片段自身净时长。
-- `audio_mode` 须显式声明 `keep`（留原声）/ `mute`（静音由外部轨替代）/ `duck`（降电平），避免默认漏音或双声叠加。
+- 在 metadata 写 fps 和 total_duration。装配时用 --fps 指定相同帧率。顶层 scenes 非空，每项提供 source、source_in、source_out、timeline_start、timeline_end，统一用秒。相对路径从剪辑单所在目录解析。兼容 cuts 与 source_file。素材头预留缓冲，按原速顺序剪，时间线从零连续覆盖。词级锚点可另给 word_ts 数组。
+- 顶层 audio_mode 选 source 保留原声、silent 有意静音或 external 配合 audio_file 提供整条替换音轨。混音在上游完成。混合尺寸需显式给 --width、--height。有声片按平台执行 normalize_loudness.py 和交付复核。
+- 校验器检查结构、时序与文件存在性，装配器再核实媒体流、帧数和完整解码。局部反馈按[系列修订](series.md)写出新版剪辑单，再验收改动范围。

@@ -1,0 +1,15 @@
+{
+  "fps": 30, "duration": 10, "canvas": [1280, 720],
+  "requires_audio": false,
+  "sound_design": [{"scene_ids": ["one"], "mode": "quiet", "reason": "静音阅读示例"}],
+  "shots": [{"id": "one", "start": 0, "end": 10}],
+  "facts": {"delay": {"source": "模拟实验", "unit": "秒", "points": [["起初", 30], ["调整后", 5]]}},
+  "events": [
+    {"id": "hook", "scene_id": "one", "timing_basis": "authored", "start": 0, "end": 4,
+     "visual": {"intent": "open", "title": "时间花在哪儿了？"}},
+    {"id": "words", "scene_id": "one", "timing_basis": "authored", "start": 2, "end": 6,
+     "caption": "第 2 步，把等待时间从 30 秒缩短到 5 秒。"},
+    {"id": "result", "scene_id": "one", "timing_basis": "authored", "start": 4, "end": 10,
+     "visual": {"intent": "rank", "title": "等待时间", "fact": "delay"}}
+  ]
+}

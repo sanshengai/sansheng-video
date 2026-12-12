@@ -63,73 +63,15 @@ def _scene_source(scene: dict) -> str:
 # 校验闸门：先调 validate_edl 通过才拼接
 # =============================================================================
 def _gate_validate(edl: dict, edl_path: str, audio_duration: Optional[float], fps: float) -> None:
-    """
-    先调 sansheng-video 同目录 validate_edl.py 的 assert_valid_edl() 把关，
-    校验不过直接退出，绝不带病拼接。
-
-    若 validate_edl.py 尚未就位（旧仓 / 单测环境），退化为内联最小校验
-    （source_out > source_in、文件存在），保证脚本仍可独立跑通。
-    """
-    # 优先用 sibling validate_edl 模块（与本脚本同一份 EDL schema）
+    """Use the matching validator. Internal failures must never weaken validation."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from validate_edl import assert_valid_edl
     try:
-        from validate_edl import assert_valid_edl  # type: ignore
-    except Exception:
-        assert_valid_edl = None  # type: ignore
-
-    if assert_valid_edl is not None:
-        # sansheng-video 原生 validate_edl.assert_valid_edl 形参用 total_duration / fps；
-        # 用 try 阶梯兼容（兼上游 audio_duration 形参的可能），不锁死单一签名。
-        # 装配是「走多段拼接装配」权威路径：require_coverage / require_source_exists / edl_path
-        # 全开 → total_duration 缺、source 实体文件缺都判 fail（不再静默全绿放行带病拼接）。
-        for kwargs in (
-            {"total_duration": audio_duration, "fps": fps, "edl_path": edl_path,
-             "require_coverage": True, "require_source_exists": True},
-            {"total_duration": audio_duration, "fps": fps},
-            {"total_duration": audio_duration},
-            {"audio_duration": audio_duration, "fps": fps},
-            {},
-        ):
-            try:
-                assert_valid_edl(edl, **kwargs)
-                print("[validate] EDL 校验通过（validate_edl.assert_valid_edl）")
-                return
-            except AssertionError as e:
-                print("[validate] EDL 校验未通过，停止拼接：\n" + str(e), file=sys.stderr)
-                sys.exit(2)
-            except TypeError:
-                continue  # 形参不匹配，换下一组 kwargs 重试
-        # 所有签名都不匹配，退化到内联校验
-        print("[validate] validate_edl 签名不兼容，退化为内联最小校验")
-
-    # ---- 退化：内联最小校验 ----
-    print("[validate] 未找到 validate_edl.py，退化为内联最小校验")
-    errors: list[str] = []
-    scenes = _get_scenes(edl)
-    if not scenes:
-        errors.append("EDL 没有 scenes")
-    for i, scene in enumerate(scenes):
-        idx = scene.get("n", i + 1)
-        has_source = ("source" in scene) or ("source_file" in scene)
-        if not has_source:
-            errors.append(f"scene #{idx} 缺字段 source")
-        for key in ("source_in", "source_out"):
-            if key not in scene:
-                errors.append(f"scene #{idx} 缺字段 {key!r}")
-        if "source_in" in scene and "source_out" in scene:
-            si, so = float(scene["source_in"]), float(scene["source_out"])
-            if so <= si:
-                errors.append(f"scene #{idx}: source_out={so:.3f} <= source_in={si:.3f}")
-        if has_source:
-            src = _scene_source(scene)
-            if not os.path.exists(_resolve(src, edl_path)):
-                errors.append(f"scene #{idx}: 分段文件不存在 {src!r}")
-    if errors:
-        print("[validate] 内联校验未通过，停止拼接：", file=sys.stderr)
-        for e in errors:
-            print(f"  - {e}", file=sys.stderr)
-        sys.exit(2)
-    print("[validate] 内联最小校验通过")
+        assert_valid_edl(edl, total_duration=audio_duration, fps=fps, edl_path=edl_path,
+                         require_coverage=True, require_source_exists=True)
+    except AssertionError as error:
+        print("[validate] " + str(error), file=sys.stderr)
+        raise SystemExit(2) from error
 
 
 def _resolve(path: str, edl_path: str) -> str:
