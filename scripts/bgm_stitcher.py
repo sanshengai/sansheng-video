@@ -85,29 +85,35 @@ def stitch_bgm(
         raise ValueError("Loop body window is too short to stitch cleanly")
 
     outro_len = max(0.0, src_dur - out_s)
-    # Build segments: [0..out_s] (intro+first body), then k repeats of [in_s..out_s], then [out_s..src_dur]
-    base_len = out_s + max(0.0, outro_len - xf_s) if outro_len > xf_s else out_s
-    extra_needed = max(0.0, target_duration_s - base_len)
+    has_outro = outro_len > (xf_s + 0.15)
+    # Reserve exact outro duration at the tail BEFORE solving body repeats so outro is NEVER chopped off!
+    outro_eff = max(0.0, outro_len - xf_s) if has_outro else 0.0
+    body_target = max(out_s, target_duration_s - outro_eff) if has_outro else target_duration_s
+    extra_needed = max(0.0, body_target - out_s)
     k_repeats = max(1, int(math.ceil(extra_needed / effective_body)))
 
-    # Construct single-pass FFmpeg filter_complex with equal-power acrossfade chain
+    # Construct single-pass FFmpeg filter_complex: crossfade intro+k*body -> trim to body_target -> crossfade natural outro!
     filters: list[str] = []
-    # Segment 0: 0 -> out_s
     filters.append(f"[0:a]atrim=start=0:end={out_s:.4f},asetpts=PTS-STARTPTS[s0]")
     seg_labels = ["s0"]
     for idx in range(1, k_repeats + 1):
         lbl = f"b{idx}"
         filters.append(f"[0:a]atrim=start={in_s:.4f}:end={out_s:.4f},asetpts=PTS-STARTPTS[{lbl}]")
         seg_labels.append(lbl)
-    if outro_len > xf_s + 0.2:
-        filters.append(f"[0:a]atrim=start={out_s - xf_s:.4f}:end={src_dur:.4f},asetpts=PTS-STARTPTS[sout]")
-        seg_labels.append("sout")
 
     cur = seg_labels[0]
     for idx, nxt in enumerate(seg_labels[1:], start=1):
         out_lbl = f"m{idx}"
         filters.append(f"[{cur}][{nxt}]acrossfade=d={xf_s:.4f}:c1=tri:c2=tri[{out_lbl}]")
         cur = out_lbl
+
+    if has_outro:
+        # Trim the looped body to `body_target + xf_s` so the crossfaded natural outro finishes right at target_duration_s
+        body_cut = min(out_s + k_repeats * effective_body, body_target + xf_s)
+        filters.append(f"[{cur}]atrim=0:{body_cut:.4f},asetpts=PTS-STARTPTS[body_trimmed]")
+        filters.append(f"[0:a]atrim=start={max(0.0, out_s - xf_s):.4f}:end={src_dur:.4f},asetpts=PTS-STARTPTS[sout]")
+        filters.append(f"[body_trimmed][sout]acrossfade=d={xf_s:.4f}:c1=tri:c2=tri[with_outro]")
+        cur = "with_outro"
 
     fo = min(fade_out_s, max(0.2, target_duration_s * 0.15))
     fo_start = max(0.0, target_duration_s - fo)
@@ -132,6 +138,7 @@ def stitch_bgm(
         "actual_duration_s": round(actual, 3),
         "loops": k_repeats,
         "xfade_s": round(xf_s, 3),
+        "outro_preserved_s": round(outro_eff, 3) if has_outro else 0.0,
         "output": str(output),
     }
 

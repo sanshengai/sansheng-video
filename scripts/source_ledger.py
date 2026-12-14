@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Unified media source & rights ledger (`sansheng-video/source-ledger/v1`).
+"""Unified media source & rights ledger (`sansheng-video/source-ledger/v1`) with cross-file binding.
 
-Tracks all visual/audio/AI assets entering an assembled video, enforces neutral
-rights guardrails (R0-R4), verifies on-screen attribution and AI disclosure
-obligations, and derives `ATTRIBUTION.md` plus publish-ready rights summaries.
+Post-audit v2 guarantees:
+- Rejects placeholder 64-zero SHA-256 hashes (`0000...`).
+- Rejects fake placeholder attribution (`LocalLibrary`, `local-library`, `Unknown`) on R2 assets.
+- Blocks `CC-BY-SA` / `NC` / `ND` licenses unless explicitly opted-in (`allow_share_alike=True`).
+- Enforces consistent CN (`5.5s`) / Global (`6.5s`) R3 continuous duration caps and 12% single-source cap.
+- `verify_edl_ledger_binding()` cross-binds EDL <-> source-ledger <-> real files on disk (same project,
+  1-to-1 shot coverage, identical rights_tier, zero R4, real disk SHA-256, actual clip duration <= ledger cap).
 """
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -20,10 +25,24 @@ VALID_TIERS = ("R0", "R1", "R2", "R3", "R4")
 VALID_MEDIA_KINDS = ("video", "audio", "image", "overlay")
 VALID_PLACEMENTS = ("none", "credits", "on_screen")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+PLACEHOLDER_SHA256 = "0" * 64
+PLACEHOLDER_CREATORS = {"", "locallibrary", "unknown", "none", "n/a", "tbd"}
+PLACEHOLDER_PAGES = {"", "local-library", "unknown", "none", "n/a", "tbd"}
+
+R3_MAX_CONTINUOUS_CN_S = 5.5
+R3_MAX_CONTINUOUS_GLOBAL_S = 6.5
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def build_ledger(
@@ -51,6 +70,7 @@ def validate_ledger(
     total_duration_s: float | None = None,
     platform_region: str = "cn",
     require_ai_disclosure: bool = True,
+    allow_share_alike: bool = False,
 ) -> dict[str, Any]:
     """Validate rights obligations, R3 neutral guardrails, R4 blocks, attribution, and AI disclosure."""
     errors: list[dict[str, Any]] = []
@@ -73,7 +93,7 @@ def validate_ledger(
         }
 
     policy = str(ledger.get("editorial_policy") or "auto_neutral")
-    max_r3_segment_s = 3.8 if platform_region == "cn" else 5.0
+    max_r3_segment_s = R3_MAX_CONTINUOUS_CN_S if platform_region == "cn" else R3_MAX_CONTINUOUS_GLOBAL_S
     tier_counts = {t: 0 for t in VALID_TIERS}
     r3_by_source: dict[str, float] = {}
     r3_total_s = 0.0
@@ -105,12 +125,19 @@ def validate_ledger(
         sha = str(entry.get("file_sha256") or "")
         if not SHA256_RE.fullmatch(sha):
             errors.append({"asset_id": aid, "code": "invalid_sha256", "message": "file_sha256 must be 64-hex sha256"})
+        elif sha == PLACEHOLDER_SHA256:
+            errors.append({"asset_id": aid, "code": "placeholder_sha256", "message": "64-zero placeholder sha256 is forbidden; compute real file hash"})
 
         lic = str(entry.get("license_id") or "").strip()
         if not lic:
             errors.append({"asset_id": aid, "code": "missing_license", "message": "license_id is required"})
+        else:
+            lic_low = lic.lower()
+            if not allow_share_alike and ("by-sa" in lic_low or "sharealike" in lic_low):
+                errors.append({"asset_id": aid, "code": "disallowed_share_alike", "message": f"CC-BY-SA ({lic}) disallowed in default commercial policy"})
+            if any(tok in lic_low for tok in ("by-nc", "by-nd", "cc-nc", "cc-nd")):
+                errors.append({"asset_id": aid, "code": "disallowed_nc_nd", "message": f"NC/ND license ({lic}) disallowed"})
 
-        # R4: hard block
         if tier == "R4":
             errors.append({
                 "asset_id": aid,
@@ -119,17 +146,18 @@ def validate_ledger(
             })
             continue
 
-        # R2: attribution completeness
         attr_req = bool(entry.get("attribution_required"))
         placement = str(entry.get("attribution_placement") or "none")
         if placement not in VALID_PLACEMENTS:
             errors.append({"asset_id": aid, "code": "invalid_placement", "message": f"Invalid placement: {placement!r}"})
         if tier == "R2" and attr_req:
-            if not str(entry.get("creator") or "").strip() or not str(entry.get("source_page") or "").strip():
+            creator = str(entry.get("creator") or "").strip()
+            src_page = str(entry.get("source_page") or "").strip()
+            if creator.lower() in PLACEHOLDER_CREATORS or src_page.lower() in PLACEHOLDER_PAGES:
                 errors.append({
                     "asset_id": aid,
                     "code": "incomplete_attribution",
-                    "message": "R2 attribution_required entry must include creator and source_page",
+                    "message": f"R2 attribution_required entry must include real creator & source_page (got {creator!r}, {src_page!r})",
                 })
         if placement == "on_screen" and not bool(entry.get("on_screen_verified")):
             errors.append({
@@ -138,7 +166,6 @@ def validate_ledger(
                 "message": "Asset requires on_screen attribution but on_screen_verified is false",
             })
 
-        # R3: neutral editorial citation guardrails (direct auto-pass when compliant under auto_neutral)
         if tier == "R3":
             if policy == "strict_cleared":
                 errors.append({
@@ -148,12 +175,12 @@ def validate_ledger(
                 })
             else:
                 speech_quote = bool(entry.get("speech_quote"))
-                audio_stripped = bool(entry.get("audio_stripped", True))
+                audio_stripped = bool(entry.get("audio_stripped", False))
                 if not audio_stripped and not speech_quote:
                     errors.append({
                         "asset_id": aid,
                         "code": "r3_audio_not_stripped",
-                        "message": "R3 editorial clip must strip source audio unless speech_quote=true",
+                        "message": "R3 editorial clip must physically strip source audio unless speech_quote=true",
                     })
                 if not str(entry.get("on_screen_text") or "").strip():
                     errors.append({
@@ -184,7 +211,6 @@ def validate_ledger(
                     r3_by_source[src_key] = r3_by_source.get(src_key, 0.0) + dur
                     r3_total_s += dur
 
-        # AI disclosure check (CAC 2025 explicit/implicit disclosure metadata)
         if bool(entry.get("ai_generated")):
             ai_count += 1
             if require_ai_disclosure and not bool(entry.get("ai_disclosure_embedded")):
@@ -216,6 +242,73 @@ def validate_ledger(
     return {"ok": len(errors) == 0, "errors": errors, "warnings": warnings, "summary": summary}
 
 
+def verify_edl_ledger_binding(
+    edl: dict[str, Any],
+    ledger: dict[str, Any],
+    *,
+    edl_path: Path | None = None,
+    verify_disk_hashes: bool = True,
+) -> dict[str, Any]:
+    """Cross-bind EDL JSON v2 <-> source-ledger.json <-> real files on disk (prevents swapped/stale ledgers)."""
+    errors: list[dict[str, Any]] = []
+    edl_proj = str(((edl.get("metadata") or {}).get("project")) or "").strip()
+    led_proj = str(ledger.get("project") or "").strip()
+    if edl_proj and led_proj and edl_proj != led_proj:
+        errors.append({
+            "code": "project_mismatch",
+            "message": f"EDL project {edl_proj!r} does not match ledger project {led_proj!r}",
+        })
+
+    by_id = {
+        str(e.get("asset_id")): e
+        for e in (ledger.get("entries") or [])
+        if isinstance(e, dict) and e.get("asset_id")
+    }
+    base_dir = Path(edl_path).resolve().parent if edl_path else Path.cwd()
+
+    for sc in edl.get("scenes") or []:
+        sid = str(sc.get("shot_id") or f"scene-{sc.get('n')}")
+        if sc.get("rights_tier") == "R4":
+            errors.append({"shot_id": sid, "code": "edl_contains_r4", "message": f"EDL scene {sid} carries forbidden R4 tier"})
+        aid = f"shot-{sid}"
+        ent = by_id.get(aid)
+        if not ent:
+            errors.append({"shot_id": sid, "code": "missing_ledger_entry", "message": f"EDL scene {sid} missing matching ledger entry {aid}"})
+            continue
+        if sc.get("rights_tier") and ent.get("rights_tier") and sc["rights_tier"] != ent["rights_tier"]:
+            errors.append({
+                "shot_id": sid,
+                "code": "rights_tier_mismatch",
+                "message": f"Scene {sid} tier {sc['rights_tier']} != ledger tier {ent['rights_tier']}",
+            })
+        edl_dur = float(sc.get("source_out", 0.0)) - float(sc.get("source_in", 0.0))
+        ivs = ent.get("used_intervals_s") or []
+        if ivs:
+            led_dur = sum(max(0.0, float(p[1]) - float(p[0])) for p in ivs if isinstance(p, list) and len(p) == 2)
+            if edl_dur > led_dur + 0.08:
+                errors.append({
+                    "shot_id": sid,
+                    "code": "duration_exceeds_ledger",
+                    "message": f"Scene {sid} uses {edl_dur:.2f}s in EDL but ledger only authorizes {led_dur:.2f}s",
+                })
+        if verify_disk_hashes and sc.get("source"):
+            p = Path(sc["source"])
+            if not p.is_absolute():
+                p = (base_dir / p).resolve()
+            if not p.is_file():
+                errors.append({"shot_id": sid, "code": "missing_source_file", "message": f"Source file missing: {p}"})
+            else:
+                actual_sha = _file_sha256(p)
+                if ent.get("file_sha256") != actual_sha:
+                    errors.append({
+                        "shot_id": sid,
+                        "code": "sha256_mismatch",
+                        "message": f"Scene {sid} disk sha256 {actual_sha[:12]} != ledger sha256 {str(ent.get('file_sha256'))[:12]}",
+                    })
+
+    return {"ok": len(errors) == 0, "errors": errors}
+
+
 def render_attribution_md(ledger: dict[str, Any]) -> str:
     lines = [
         f"# 素材来源与署名清单 · {ledger.get('project', '')}",
@@ -234,7 +327,7 @@ def render_attribution_md(ledger: dict[str, Any]) -> str:
             src = e.get("source_page") or "-"
             lic = e.get("license_id") or "-"
             placement = e.get("attribution_placement") or "credits"
-            lines.append(f"- `{e['asset_id']}` ({e['rights_tier']} / {placement}): {title} — {creator} | {lic} | {src}")
+            lines.append(f"- `{e['asset_id']}` ({e['rights_tier']} / {placement}): {title} -- {creator} | {lic} | {src}")
     if credited == 0:
         lines.append("- 本片全部素材均为自有或免署名许可（R0/R1），无额外署名义务。")
     lines.append("")
@@ -250,6 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     p_val.add_argument("--total-duration", type=float, default=None)
     p_val.add_argument("--region", choices=("cn", "global"), default="cn")
     p_val.add_argument("--no-ai-disclosure", action="store_true")
+    p_val.add_argument("--allow-share-alike", action="store_true")
 
     p_att = sub.add_parser("export-attribution", help="Render ATTRIBUTION.md from source-ledger.json")
     p_att.add_argument("ledger", type=Path)
@@ -263,6 +357,7 @@ def main(argv: list[str] | None = None) -> int:
             total_duration_s=args.total_duration,
             platform_region=args.region,
             require_ai_disclosure=not args.no_ai_disclosure,
+            allow_share_alike=args.allow_share_alike,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1

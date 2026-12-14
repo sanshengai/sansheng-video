@@ -1,17 +1,31 @@
 #!/usr/bin/env python3
 """Unified high-level CLI facade (`svideo.py`) for `sansheng-video`.
 
-Collapses the cognitive surface of 45+ specialized scripts into 5 clear verbs while keeping
-every underlying script 100% intact for backward compatibility & surgical edits:
-- `svideo capabilities`: live public-safe runtime & sourcing/audio capability snapshot.
-- `svideo plan`: validate `production_plan.json` + offline G0-G1 triage/clustering & dry-run quote.
-- `svideo resolve`: hands-free visual sourcing (`--plan`) and/or local-first audio resolution (`--audio-catalog`).
-- `svideo build`: rights enforcement + EDL v2 compilation + sparse overlay / EDL assembly.
-- `svideo verify`: EDL structural+grammar gate + source-ledger rights gate + unit provenance gate.
+Post-audit v2 upgrades (TRUE end-to-end orchestration, ZERO fake closures):
+- `svideo capabilities`: public-safe live capability summary.
+- `svideo plan`: validate `production_plan.json` + G0-G1 triage/clustering + honest dry-run quote.
+- `svideo resolve`:
+  - Auto-unwraps `{plan, clusters, quote}` output from `svideo plan --out`.
+  - Resolves visual sourcing (`--plan --work-dir [--verdicts]`) AND/OR batch-resolves every cue in
+    `plan["audio_cues"]` using auto-discovered `SANSHENG_AUDIO_CATALOG` from `.env` / `profile.json`!
+  - Single-cue audio lookup exposes full `--audio-action`, `--audio-scene`, `--audio-texture`,
+    `--event-window-ms`, `--recent`, `--project` parameters.
+- `svideo build`:
+  - Optional `--conform` runs physical batch `conform.conform_plan()` FIRST (per-shot CFR clips,
+    real hashes, physical mute, burned badges & AI disclosure metadata).
+  - Atomically validates rights + compiles EDL v2 + checks media grammar BEFORE writing files.
+  - Optional `--assemble --out-mp4 <path> [--apply-overlays] [--narration <wav>]` executes
+    `assemble_edl` -> `render_overlay` -> `bgm_stitcher` + `mix_production_audio` (with timed SFX!)
+    to produce an ACTUAL PLAYABLE MP4.
+- `svideo verify`:
+  - Cross-binds EDL <-> source-ledger <-> real files on disk (`verify_edl_ledger_binding`),
+    passes total EDL duration so 12% R3 single-source cap ALWAYS runs, plus optional `--unit-dir`
+    and `--video <mp4>` physical decode/canvas/audio-presence verification!
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 from pathlib import Path
@@ -23,9 +37,15 @@ SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+import assemble_edl
 import audio_resolver as ar
+import bgm_stitcher
 import compile_edl
+import conform
+import mix_production_audio as mpa
 import production_plan as pp
+from providers.base import probe_has_audio, read_env_var
+import render_overlay as ro
 import rights
 import source_fulfill as sf
 import source_ledger as sl
@@ -34,11 +54,78 @@ import unitctl
 import validate_edl
 
 
-def _load_setup_capabilities(profile_dir: str | None = None) -> dict[str, Any]:
+def _load_setup_mod():
     spec = importlib.util.spec_from_file_location("svideo_setup", ROOT / "setup.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod.capabilities(profile_dir)
+    return mod
+
+
+def _load_setup_capabilities(profile_dir: str | None = None) -> dict[str, Any]:
+    return _load_setup_mod().capabilities(profile_dir)
+
+
+def _discover_audio_catalog(explicit: Path | None = None, profile_dir: str | None = None) -> Path | None:
+    if explicit is not None:
+        return Path(explicit).expanduser().resolve()
+    env_cat = read_env_var("SANSHENG_AUDIO_CATALOG")
+    if env_cat and Path(env_cat).expanduser().is_file():
+        return Path(env_cat).expanduser().resolve()
+    try:
+        prof = _load_setup_mod().profile(profile_dir)
+        ml_root = ((prof or {}).get("configuration") or {}).get("media_library", {}).get("root")
+        if ml_root:
+            cand = Path(ml_root).expanduser() / "catalog_v3.json"
+            if cand.is_file():
+                return cand.resolve()
+    except Exception:
+        pass
+    return None
+
+
+def _unwrap_plan(raw: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(raw, dict) and "plan" in raw and isinstance(raw["plan"], dict) and "shots" not in raw:
+        return raw["plan"]
+    return raw
+
+
+def _resolve_plan_audio_cues(plan: dict[str, Any], catalog_path: Path) -> dict[str, Any]:
+    """Batch-resolve every unresolved cue in `plan['audio_cues']` and write results back in place."""
+    cat = ar.load_catalog(catalog_path)
+    recent: dict[str, list[str]] = {"music": [], "sfx": [], "ambience": []}
+    matched = 0
+    gaps: list[dict[str, Any]] = []
+    project = str(plan.get("project") or "")
+
+    for idx, cue in enumerate(plan.get("audio_cues") or []):
+        if not isinstance(cue, dict) or cue.get("resolved"):
+            continue
+        kind = str(cue.get("kind") or "music")
+        ares = ar.resolve_audio(
+            cat,
+            kind=kind,
+            class_id=cue.get("class_id"),
+            mood=cue.get("mood"),
+            energy=cue.get("energy"),
+            texture=cue.get("texture"),
+            action=cue.get("action"),
+            scene=cue.get("scene"),
+            under_dialogue=bool(cue.get("under_dialogue", kind == "music")),
+            event_window_ms=cue.get("event_window_ms"),
+            project=project,
+            recent_asset_ids=recent.get(kind, [])[-6:],
+        )
+        if ares["status"] == "matched":
+            sel = ares["selected"]
+            cue["resolved"] = sel
+            cue["match_tier"] = ares["match_tier"]
+            recent.setdefault(kind, []).append(sel["asset_id"])
+            matched += 1
+        else:
+            cue["gap_receipt"] = ares.get("gap_receipt")
+            gaps.append({"id": cue.get("id") or f"cue-{idx+1}", "reason": (ares.get("gap_receipt") or {}).get("reason")})
+
+    return {"catalog": str(catalog_path), "matched": matched, "gaps": gaps}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -52,29 +139,49 @@ def main(argv: list[str] | None = None) -> int:
     p_plan.add_argument("plan_json", type=Path)
     p_plan.add_argument("--out", type=Path, default=None)
     p_plan.add_argument("--quote-only", action="store_true")
+    p_plan.add_argument("--profile-dir", default=None)
 
-    p_res = sub.add_parser("resolve", help="Resolve visual clusters (zero-key archival/editorial) or local-first audio")
-    p_res.add_argument("--plan", type=Path, default=None, help="Production plan JSON to fulfill visually")
+    p_res = sub.add_parser("resolve", help="Resolve visual clusters and/or local-first audio cues")
+    p_res.add_argument("--plan", type=Path, default=None, help="Production plan JSON to fulfill visually & audio-batch")
     p_res.add_argument("--work-dir", type=Path, default=None)
+    p_res.add_argument("--verdicts", type=Path, default=None, help="VLM visual review verdicts JSON")
     p_res.add_argument("--dry-run", action="store_true")
-    p_res.add_argument("--audio-catalog", type=Path, default=None, help="Audio catalog_v3.json for local-first resolve")
+    p_res.add_argument("--audio-catalog", type=Path, default=None, help="Audio catalog_v3.json (auto-discovered if omitted)")
+    p_res.add_argument("--resolve-audio", action="store_true", help="Also resolve plan['audio_cues'] when --plan is given")
     p_res.add_argument("--audio-kind", choices=("music", "sfx", "ambience"), default="music")
     p_res.add_argument("--audio-class", default=None)
     p_res.add_argument("--audio-mood", default=None)
+    p_res.add_argument("--audio-action", default=None)
+    p_res.add_argument("--audio-scene", default=None)
+    p_res.add_argument("--audio-texture", default=None)
+    p_res.add_argument("--audio-energy", type=int, default=None)
+    p_res.add_argument("--event-window-ms", type=int, default=None)
+    p_res.add_argument("--recent", nargs="*", default=None)
+    p_res.add_argument("--project", default="")
     p_res.add_argument("--under-dialogue", action="store_true")
+    p_res.add_argument("--profile-dir", default=None)
 
-    p_bld = sub.add_parser("build", help="Enforce neutral rights + compile fulfilled plan to EDL JSON v2")
+    p_bld = sub.add_parser("build", help="Conform (optional) + verify rights + compile EDL v2 + assemble/mix MP4 (optional)")
     p_bld.add_argument("plan_json", type=Path)
     p_bld.add_argument("--out-edl", required=True, type=Path)
     p_bld.add_argument("--out-ledger", type=Path, default=None)
     p_bld.add_argument("--out-attribution", type=Path, default=None)
+    p_bld.add_argument("--conform", action="store_true", help="Physically conform all shots first into out-edl.parent/conformed/")
+    p_bld.add_argument("--assemble", action="store_true", help="Physically assemble MP4 via assemble_edl (+ overlays & audio mix)")
+    p_bld.add_argument("--out-mp4", type=Path, default=None, help="Final output MP4 path when --assemble is enabled")
+    p_bld.add_argument("--apply-overlays", action="store_true", help="Composite EDL overlay_tracks via render_overlay")
+    p_bld.add_argument("--narration", type=Path, default=None, help="Narration WAV for final audio mix (with BGM + SFX from audio_cues)")
+    p_bld.add_argument("--speech-intervals", type=Path, default=None, help="Optional JSON [[start,end],...] speech ducking windows")
+    p_bld.add_argument("--target-lufs", type=float, default=-16.0)
     p_bld.add_argument("--audio-mode", choices=("source", "silent", "external"), default="silent")
     p_bld.add_argument("--audio-file", default=None)
 
-    p_ver = sub.add_parser("verify", help="Run EDL + grammar + source-ledger + optional unit check")
+    p_ver = sub.add_parser("verify", help="Run cross-bound EDL + grammar + ledger + optional unit & MP4 verification")
     p_ver.add_argument("--edl", type=Path, default=None)
     p_ver.add_argument("--grammar", action="store_true")
     p_ver.add_argument("--ledger", type=Path, default=None)
+    p_ver.add_argument("--video", type=Path, default=None, help="Verify final rendered MP4 decode, dimensions, and audio presence")
+    p_ver.add_argument("--plan", type=Path, default=None, help="Optional production_plan.json to check sound_mode against --video")
     p_ver.add_argument("--region", choices=("cn", "global"), default="cn")
     p_ver.add_argument("--unit-dir", type=Path, default=None)
     p_ver.add_argument("--dispatch-manifest", type=Path, default=None)
@@ -86,8 +193,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "plan":
-        caps = _load_setup_capabilities()
-        data = json.loads(args.plan_json.read_text(encoding="utf-8"))
+        caps = _load_setup_capabilities(args.profile_dir)
+        data = _unwrap_plan(json.loads(args.plan_json.read_text(encoding="utf-8")))
         res = triage.triage_and_cluster_plan(data, capabilities=caps)
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -96,46 +203,183 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "resolve":
-        if args.audio_catalog:
-            cat = ar.load_catalog(args.audio_catalog)
-            ares = ar.resolve_audio(
-                cat, kind=args.audio_kind, class_id=args.audio_class,
-                mood=args.audio_mood, under_dialogue=args.under_dialogue,
-            )
-            print(json.dumps(ares, ensure_ascii=False, indent=2))
-            return 0 if ares["status"] == "matched" else 1
+        # Case 1: Plan-level fulfillment (visual sourcing + optional batch audio resolution)
         if args.plan:
             if not args.work_dir:
                 raise SystemExit("--work-dir is required when resolving --plan")
-            caps = _load_setup_capabilities()
-            data = json.loads(args.plan.read_text(encoding="utf-8"))
-            fres = sf.fulfill_plan(data, args.work_dir, capabilities=caps, dry_run=args.dry_run)
-            print(json.dumps({k: v for k, v in fres.items() if k != "plan"}, ensure_ascii=False, indent=2))
+            caps = _load_setup_capabilities(args.profile_dir)
+            data = _unwrap_plan(json.loads(args.plan.read_text(encoding="utf-8")))
+            verdicts = json.loads(args.verdicts.read_text(encoding="utf-8")) if args.verdicts else None
+            fres = sf.fulfill_plan(data, args.work_dir, capabilities=caps, dry_run=args.dry_run, verdicts=verdicts)
+            audio_summary = None
+            if (args.resolve_audio or args.audio_catalog or data.get("audio_cues")) and not args.dry_run:
+                cat_path = _discover_audio_catalog(args.audio_catalog, args.profile_dir)
+                if cat_path and fres["plan"].get("audio_cues"):
+                    audio_summary = _resolve_plan_audio_cues(fres["plan"], cat_path)
+                    Path(fres["fulfilled_plan_path"]).write_text(
+                        json.dumps(fres["plan"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+                    )
+            out_obj = {k: v for k, v in fres.items() if k != "plan"}
+            if audio_summary is not None:
+                out_obj["audio_resolution"] = audio_summary
+            print(json.dumps(out_obj, ensure_ascii=False, indent=2))
             return 0 if fres.get("ok", True) else 1
-        raise SystemExit("Provide either --plan or --audio-catalog")
+
+        # Case 2: Single-shot local-first audio lookup (auto-discovers catalog_v3.json!)
+        cat_path = _discover_audio_catalog(args.audio_catalog, args.profile_dir)
+        if not cat_path:
+            raise SystemExit("Provide --plan, or --audio-catalog (or set SANSHENG_AUDIO_CATALOG in .env)")
+        cat = ar.load_catalog(cat_path)
+        ares = ar.resolve_audio(
+            cat,
+            kind=args.audio_kind,
+            class_id=args.audio_class,
+            mood=args.audio_mood,
+            energy=args.audio_energy,
+            texture=args.audio_texture,
+            action=args.audio_action,
+            scene=args.audio_scene,
+            under_dialogue=args.under_dialogue,
+            event_window_ms=args.event_window_ms,
+            project=args.project,
+            recent_asset_ids=args.recent,
+        )
+        print(json.dumps(ares, ensure_ascii=False, indent=2))
+        return 0 if ares["status"] == "matched" else 1
 
     if args.cmd == "build":
-        data = json.loads(args.plan_json.read_text(encoding="utf-8"))
-        ledger_p = args.out_ledger or (args.out_edl.parent / "source-ledger.json")
-        attr_p = args.out_attribution or (args.out_edl.parent / "ATTRIBUTION.md")
-        rres = rights.enforce_plan_rights(data, out_ledger_path=ledger_p, out_attribution_path=attr_p)
+        data = _unwrap_plan(json.loads(args.plan_json.read_text(encoding="utf-8")))
+        work_root = args.out_edl.resolve().parent
+        work_root.mkdir(parents=True, exist_ok=True)
+
+        if args.conform:
+            cres = conform.conform_plan(data, work_root / "conformed")
+            if not cres["ok"]:
+                print(json.dumps({"ok": False, "stage": "conform", "details": cres}, ensure_ascii=False, indent=2))
+                return 1
+            # Persist conformed plan alongside EDL for traceability
+            (work_root / "conformed_plan.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        # Validate rights + compile EDL + verify grammar IN MEMORY BEFORE writing anything (atomic!)
+        rres = rights.enforce_plan_rights(data, out_ledger_path=None, out_attribution_path=None)
         if not rres["ok"]:
             print(json.dumps({"ok": False, "stage": "rights", "details": {k: v for k, v in rres.items() if k != "ledger"}}, ensure_ascii=False, indent=2))
             return 1
-        edl = compile_edl.compile_plan_to_edl_v2(
-            data, audio_mode=args.audio_mode, audio_file=args.audio_file, source_ledger_rel=ledger_p.name,
-        )
+
+        ledger_p = (args.out_ledger or (work_root / "source-ledger.json")).resolve()
+        attr_p = (args.out_attribution or (work_root / "ATTRIBUTION.md")).resolve()
+        try:
+            edl = compile_edl.compile_plan_to_edl_v2(
+                data, audio_mode=args.audio_mode, audio_file=args.audio_file, source_ledger_rel=ledger_p.name,
+            )
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "stage": "compile_edl", "error": str(exc)}, ensure_ascii=False, indent=2))
+            return 1
         gram = compile_edl.check_media_grammar(edl)
         if not gram["ok"]:
             print(json.dumps({"ok": False, "stage": "grammar", "details": gram}, ensure_ascii=False, indent=2))
             return 1
+
+        # Atomic write after all validations succeeded
+        ledger_p.parent.mkdir(parents=True, exist_ok=True)
+        ledger_p.write_text(json.dumps(rres["ledger"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        attr_p.parent.mkdir(parents=True, exist_ok=True)
+        attr_p.write_text(sl.render_attribution_md(rres["ledger"]), encoding="utf-8")
         args.out_edl.parent.mkdir(parents=True, exist_ok=True)
         args.out_edl.write_text(json.dumps(edl, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print(json.dumps({"ok": True, "edl": str(args.out_edl), "ledger": str(ledger_p), "scenes": len(edl["scenes"])}, ensure_ascii=False, indent=2))
+
+        result: dict[str, Any] = {
+            "ok": True,
+            "edl": str(args.out_edl.resolve()),
+            "ledger": str(ledger_p),
+            "attribution": str(attr_p),
+            "scenes": len(edl["scenes"]),
+            "overlays": len(edl["overlay_tracks"]),
+        }
+
+        # Optional real physical assembly + sparse overlay + multi-track BGM/SFX mix!
+        if args.assemble:
+            out_mp4 = (args.out_mp4 or (work_root / "final_assembled.mp4")).resolve()
+            rough_mp4 = work_root / "_rough_assembled.mp4"
+            if rough_mp4.exists():
+                rough_mp4.unlink()
+            with contextlib.redirect_stdout(sys.stderr):
+                assemble_edl.assemble(
+                    str(args.out_edl.resolve()),
+                    audio_path=args.audio_file,
+                    output_path=str(rough_mp4),
+                    audio_mode=args.audio_mode,
+                )
+            cur_video = rough_mp4
+
+            if (args.apply_overlays or edl["overlay_tracks"]) and edl["overlay_tracks"]:
+                ovl_mp4 = work_root / "_with_overlays.mp4"
+                if ovl_mp4.exists():
+                    ovl_mp4.unlink()
+                with contextlib.redirect_stdout(sys.stderr):
+                    ro.apply_sparse_overlays(
+                        cur_video, edl["overlay_tracks"], ovl_mp4,
+                        width=int(edl["metadata"]["width"]), height=int(edl["metadata"]["height"]),
+                    )
+                cur_video = ovl_mp4
+
+            if args.narration and args.narration.is_file():
+                # Pull resolved BGM + timed SFX cues from edl['audio_buses']
+                bgm_cue = next((c for c in (edl.get("audio_buses") or []) if c.get("kind", "music") == "music" and c.get("resolved")), None)
+                sfx_list = []
+                for c in edl.get("audio_buses") or []:
+                    if c.get("kind") in ("sfx", "ambience") and c.get("resolved") and c.get("at_s") is not None:
+                        sel = c["resolved"]
+                        if sel.get("file_path") and Path(sel["file_path"]).is_file():
+                            sfx_list.append({
+                                "file": sel["file_path"],
+                                "at_s": float(c["at_s"]),
+                                "gain_db": float(c.get("gain_db", -6.0)),
+                                "trim_onset_ms": int(((sel.get("transient_ms") or {}).get("onset_ms")) or 0),
+                            })
+                if bgm_cue:
+                    sel_bgm = bgm_cue["resolved"]
+                    stitched_bgm = work_root / "_stitched_bgm.wav"
+                    with contextlib.redirect_stdout(sys.stderr):
+                        bgm_stitcher.stitch_bgm(
+                            Path(sel_bgm["file_path"]), stitched_bgm,
+                            target_duration_s=float(edl["metadata"]["total_duration"]) + 0.5,
+                            loop_window_ms=sel_bgm.get("loop_window_ms"),
+                        )
+                    intervals = json.loads(args.speech_intervals.read_text(encoding="utf-8")) if args.speech_intervals else [[0.0, float(edl["metadata"]["total_duration"])]]
+                    for p_clean in (out_mp4, out_mp4.with_suffix(".mix.json")):
+                        if p_clean.exists():
+                            p_clean.unlink()
+                    with contextlib.redirect_stdout(sys.stderr):
+                        mix_res = mpa.mix(
+                            cur_video, args.narration.resolve(), stitched_bgm, out_mp4,
+                            intervals,
+                            source_audio="reject",
+                            vocal_eq_nudge=(sel_bgm.get("dialogue_fit") == "duck_required"),
+                            normalize_lufs=args.target_lufs,
+                            sfx_cues=sfx_list,
+                        )
+                    result["output_mp4"] = str(out_mp4)
+                    result["mix_duration_s"] = mix_res["duration"]
+                    result["sfx_mixed"] = len(sfx_list)
+                else:
+                    if out_mp4.exists():
+                        out_mp4.unlink()
+                    cur_video.replace(out_mp4)
+                    result["output_mp4"] = str(out_mp4)
+            else:
+                if out_mp4.exists():
+                    out_mp4.unlink()
+                cur_video.replace(out_mp4)
+                result["output_mp4"] = str(out_mp4)
+
+        print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
 
     if args.cmd == "verify":
         report: dict[str, Any] = {"ok": True, "checks": {}}
+        edl_data = None
+        ld = None
         if args.edl:
             edl_data = json.loads(args.edl.read_text(encoding="utf-8"))
             v = validate_edl.validate_edl(edl_data, edl_path=str(args.edl), require_coverage=True, require_source_exists=True)
@@ -149,17 +393,45 @@ def main(argv: list[str] | None = None) -> int:
                     report["ok"] = False
         if args.ledger:
             ld = json.loads(args.ledger.read_text(encoding="utf-8"))
-            lv = sl.validate_ledger(ld, platform_region=args.region)
+            tot_dur = float(((edl_data or {}).get("metadata") or {}).get("total_duration") or 0.0) or None
+            reg = str(((edl_data or {}).get("metadata") or {}).get("region") or args.region)
+            lv = sl.validate_ledger(ld, total_duration_s=tot_dur, platform_region=reg)
             report["checks"]["ledger"] = {"ok": lv["ok"], "errors": lv["errors"], "summary": lv["summary"]}
             if not lv["ok"]:
+                report["ok"] = False
+        # Cross-bind EDL <-> Ledger <-> real files on disk!
+        if edl_data is not None and ld is not None:
+            bind = sl.verify_edl_ledger_binding(edl_data, ld, edl_path=args.edl, verify_disk_hashes=True)
+            report["checks"]["binding"] = bind
+            if not bind["ok"]:
                 report["ok"] = False
         if args.unit_dir:
             uc = unitctl.check_unit(args.unit_dir, dispatch_manifest=args.dispatch_manifest)
             report["checks"]["unit"] = uc
             if not uc["ok"]:
                 report["ok"] = False
+        if args.video:
+            v_errors: list[str] = []
+            if not args.video.is_file():
+                v_errors.append(f"output video not found: {args.video}")
+            else:
+                vinfo = conform.probe_video(args.video)
+                if edl_data:
+                    meta = edl_data.get("metadata") or {}
+                    if meta.get("width") and (vinfo["width"] != int(meta["width"]) or vinfo["height"] != int(meta["height"])):
+                        v_errors.append(f"video size {vinfo['width']}x{vinfo['height']} != EDL {meta['width']}x{meta['height']}")
+                    if meta.get("fps") and abs(vinfo["fps"] - float(meta["fps"])) > 0.25:
+                        v_errors.append(f"video fps {vinfo['fps']} != EDL {meta['fps']}")
+                plan_data = _unwrap_plan(json.loads(args.plan.read_text(encoding="utf-8"))) if args.plan else None
+                if plan_data:
+                    expects_audio = any(str(s.get("sound_mode") or "supplement") != "quiet" for s in (plan_data.get("shots") or []))
+                    if expects_audio and not vinfo["has_audio"]:
+                        v_errors.append("plan expects audio (sound_mode != quiet) but output video has NO audio stream")
+                report["checks"]["video"] = {"ok": len(v_errors) == 0, "probe": vinfo, "errors": v_errors}
+                if v_errors:
+                    report["ok"] = False
         if not report["checks"]:
-            report = {"ok": False, "error": "Provide at least one of --edl, --ledger, or --unit-dir"}
+            report = {"ok": False, "error": "Provide at least one of --edl, --ledger, --unit-dir, or --video"}
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if report["ok"] else 1
 

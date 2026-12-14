@@ -95,6 +95,87 @@ MOOD_ALIASES: dict[str, str] = {
     "melancholy": "melancholy", "忧郁": "melancholy", "怀旧": "melancholy", "回忆": "melancholy", "沉思": "melancholy",
 }
 
+# Specific physical-sound alias -> semantic tokens (prevents broad class_id collapse like "键盘"->"厚书合上"!)
+ALIAS_ACTION_HINTS: dict[str, tuple[str, ...]] = {
+    "点击": ("click", "tap", "button", "点击", "轻点"),
+    "按钮": ("click", "button", "tap", "按钮", "点击"),
+    "弹窗": ("pop", "popup", "弹窗", "弹出", "气泡"),
+    "弹出": ("pop", "popup", "弹出", "弹窗", "气泡"),
+    "提示": ("notice", "ding", "chime", "notify", "提示", "通知"),
+    "通知": ("notice", "phone", "notify", "通知", "提示"),
+    "叮": ("ding", "chime", "bell", "叮", "清脆"),
+    "掠过": ("whoosh", "swish", "掠过", "风声"),
+    "风声转场": ("whoosh", "wind", "transition", "转场", "风声"),
+    "印章": ("stamp", "seal", "印章", "落槌"),
+    "落版": ("stamp", "boom", "hit", "落版", "落槌", "重击"),
+    "低音下潜": ("sub", "drop", "bass", "boom", "下潜", "低音"),
+    "下潜": ("sub", "drop", "bass", "下潜", "低音"),
+    "重击": ("impact", "hit", "boom", "重击", "重音"),
+    "重音": ("impact", "hit", "boom", "accent", "重音", "重击"),
+    "拉升": ("riser", "rise", "build", "拉升", "上升"),
+    "上升": ("riser", "rise", "build", "上升", "拉升"),
+    "蓄力": ("riser", "build", "tension", "蓄力", "铺垫"),
+    "倒放": ("reverse", "suck", "倒放"),
+    "扫描": ("scan", "radar", "data", "扫描"),
+    "故障": ("glitch", "static", "error", "故障", "失真"),
+    "glitch": ("glitch", "static", "故障"),
+    "脉冲": ("pulse", "beep", "data", "脉冲"),
+    "时钟": ("clock", "tick", "时钟", "滴答"),
+    "滴答": ("tick", "clock", "stopwatch", "滴答", "秒表"),
+    "倒计时": ("countdown", "stopwatch", "tick", "倒计时", "秒表"),
+    "心跳": ("heart", "heartbeat", "心跳"),
+    "键盘": ("typing", "keyboard", "key", "键盘", "敲击", "打字"),
+    "打字": ("typing", "keyboard", "key", "打字", "键盘", "敲击"),
+    "翻页": ("pages", "page", "flip", "翻页", "书页"),
+    "翻书": ("pages", "book", "page", "翻书", "翻页"),
+    "纸张": ("paper", "pages", "纸张", "翻页"),
+    "书写": ("writing", "pen", "chalk", "书写", "写字", "粉笔"),
+    "快门": ("shutter", "camera", "flash", "快门", "相机"),
+    "相机": ("camera", "shutter", "flash", "相机", "快门"),
+    "胶片": ("film", "reel", "tape", "projector", "胶片", "放映", "磁带"),
+    "电讯": ("telegraph", "morse", "radio", "telex", "电讯", "电报", "播报"),
+    "新闻提示": ("news", "telex", "flash", "chime", "新闻"),
+    "脚步": ("step", "steps", "foot", "walk", "脚步", "走路"),
+    "开关门": ("door", "open", "close", "门", "开门", "关门"),
+    "咖啡馆": ("cafe", "coffee", "room", "library", "咖啡"),
+    "教室": ("school", "classroom", "bell", "校园", "教室"),
+    "房间底噪": ("room", "ambient", "study", "clock", "室内", "底声"),
+    "雨声": ("rain", "雨", "细雨"),
+    "风声": ("wind", "风", "树叶"),
+    "海浪": ("sea", "wave", "coast", "ocean", "海浪", "海岸"),
+    "城市": ("city", "street", "traffic", "urban", "城市", "街道"),
+    "自然": ("birds", "park", "crickets", "forest", "nature", "自然", "鸟", "虫鸣"),
+    "掌声": ("applause", "clap", "cheer", "掌声", "鼓掌"),
+    "答对": ("success", "correct", "ding", "chime", "答对", "成功"),
+    "成功": ("success", "complete", "win", "成功", "完成"),
+    "完成": ("success", "complete", "done", "完成", "成功"),
+    "搞笑": ("comedy", "boing", "pop", "playful", "搞笑", "滑稽"),
+}
+
+# Bilingual synonym expansion for explicit `action` parameter
+ACTION_SYNONYMS: dict[str, tuple[str, ...]] = {
+    **ALIAS_ACTION_HINTS,
+    "typing": ("typing", "keyboard", "键盘", "打字"),
+    "keyboard": ("typing", "keyboard", "键盘", "打字"),
+    "pages": ("pages", "page", "book", "翻页", "翻书"),
+    "stamp": ("stamp", "seal", "印章", "落槌"),
+    "heart": ("heart", "heartbeat", "心跳"),
+    "step": ("step", "steps", "foot", "脚步"),
+    "rain": ("rain", "雨"),
+    "wave": ("sea", "wave", "coast", "海浪"),
+    "shutter": ("shutter", "camera", "flash", "快门"),
+}
+
+
+def _expand_action_tokens(raw_action: str) -> list[str]:
+    s = raw_action.strip().lower()
+    if not s:
+        return []
+    toks = [s]
+    if s in ACTION_SYNONYMS:
+        toks.extend(ACTION_SYNONYMS[s])
+    return list(dict.fromkeys(t.lower() for t in toks if t))
+
 # Controlled pragmatic class transfer matrix (never crosses incompatible polarities)
 CLASS_COMPAT: dict[tuple[str, str], float] = {
     ("BGM_TECH", "BGM_EXPLAIN"): 0.84,
@@ -232,6 +313,9 @@ def resolve_audio(
 
     recent = list(recent_asset_ids or [])
     req_action = (action or "").strip().lower()
+    req_action_toks = _expand_action_tokens(req_action)
+    raw_cls_key = str(class_id or "").strip().lower()
+    alias_hint_toks = list(ALIAS_ACTION_HINTS.get(raw_cls_key) or ALIAS_ACTION_HINTS.get(str(class_id or "").strip()) or ())
     req_scene = (scene or "").strip().lower()
     req_texture = (texture or "").strip().lower()
 
@@ -272,11 +356,12 @@ def resolve_audio(
             active_ms = int(tr.get("active_duration_ms") or a.get("duration_ms") or 0)
             if active_ms > event_window_ms + 80:
                 continue
-        if req_action:
+        if req_action_toks:
             act_pool = [str(x).lower() for x in (a.get("actions") or [])]
             sid = str(a.get("sound_id") or "").lower()
             title = str(a.get("title") or "").lower()
-            if not any(req_action in tok for tok in [*act_pool, sid, title]):
+            hay = " ".join([*act_pool, sid, title, str(a.get("asset_id") or "").lower()])
+            if not any(tok in hay for tok in req_action_toks):
                 continue
 
         # ── Soft Preference Scoring (Normalized over active dimensions) ──
@@ -326,6 +411,19 @@ def resolve_audio(
             weighted_sum += 0.10 * ss
             weight_total += 0.10
 
+        # Physical sound-hint discrimination when caller queries a specific Chinese alias (e.g. "键盘", "印章", "心跳")
+        if alias_hint_toks and not req_action_toks:
+            act_pool = [str(x).lower() for x in (a.get("actions") or [])]
+            title_low = str(a.get("title") or "").lower()
+            hay = " ".join([*act_pool, str(a.get("sound_id") or "").lower(), title_low, str(a.get("asset_id") or "").lower()])
+            title_direct = (raw_cls_key in title_low) or any(tok.lower() in title_low for tok in alias_hint_toks)
+            matched_hint = title_direct or any(tok.lower() in hay for tok in alias_hint_toks)
+            hs = 1.0 if title_direct else (0.88 if matched_hint else 0.48)
+            weighted_sum += 0.35 * hs
+            weight_total += 0.35
+            if not matched_hint:
+                notes.append(f"action_hint_substitute:{raw_cls_key}")
+
         base_score = (weighted_sum / weight_total) if weight_total > 0 else 0.90
         # Slight preference for core tier over extended
         if tier == "extended":
@@ -357,6 +455,9 @@ def resolve_audio(
             "loop_window_ms": a.get("loop_window_ms"),
             "transient_ms": a.get("transient_ms"),
             "rights_tier": a.get("rights_tier"),
+            "license_id": a.get("license_id") or "",
+            "creator": a.get("creator") or "",
+            "source_page": a.get("source_page") or "",
             "attribution_required": bool(a.get("attribution_required")),
             "attribution_placement": a.get("attribution_placement", "none"),
             "file_path": a.get("file_path"),

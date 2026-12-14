@@ -15,11 +15,11 @@ metadata:
 
 1. 局改先定位工程和影响段。开工先在 Skill 根执行 `python3 scripts/svideo.py capabilities`（或 `python3 setup.py --capabilities --json`）获取实时本机能力快照（零 Key 渠道、可选 Key、硬编与本地音频库状态）；启用私有并发资源池时再跑 `python3 setup.py --check-fleet`。
 2. **混合媒介全自动总管入口（推荐用于时事/历史/商业/科技/科普混编）**：
-   - 离线初筛与干跑报价（`0` 网络请求）：`python3 scripts/svideo.py plan production_plan.json --quote-only`
-   - 簇化自动寻源 / 本地优先选音：`python3 scripts/svideo.py resolve --plan ... --work-dir ...` / `--audio-catalog ...`
-   - 中性版权总账 + EDL v2 编译：`python3 scripts/svideo.py build work/fulfilled_plan.json --out-edl work/edl.json`
-   - 全链终态核验：`python3 scripts/svideo.py verify --edl work/edl.json --grammar --ledger work/source-ledger.json`
-   - 详细寻源与自动选段契约见 [sourcing.md](references/sourcing.md)；中性五级版权与直接放行算子见 [rights-and-credits.md](references/rights-and-credits.md)。
+   - 生成累计零漂移计划 + 离线初筛报价（`0` 网络请求）：`python3 scripts/svideo.py plan work/plan.json --out work/triaged.json --quote-only`
+   - 簇化寻源 + 音频批量解析（未附 `--verdicts` 时进入 `PENDING_VISUAL_REVIEW` 并产出单张拼图 `sourcing_montage.png` 供多模态验片；支持 `--verdicts` 正式晋升 `ADMITTED`）：`python3 scripts/svideo.py resolve --plan work/triaged.json --work-dir work/ [--verdicts work/verdicts.json] --resolve-audio`
+   - 物理批量同化 + 权利总账 + EDL v2 编译 + 叠加/多轨混音直出成片：`python3 scripts/svideo.py build work/fulfilled_plan.json --conform --assemble --apply-overlays --narration work/narration.wav --out-edl work/edl.json --out-mp4 work/final.mp4`
+   - 跨文件绑定终态核验（EDL ↔ 账本 ↔ 磁盘真哈希 ↔ 成片解码/音轨）：`python3 scripts/svideo.py verify --edl work/edl.json --grammar --ledger work/source-ledger.json --video work/final.mp4 --plan work/fulfilled_plan.json`
+   - 详细寻源与视觉验片契约见 [sourcing.md](references/sourcing.md)；中性五级版权与物理核验见 [rights-and-credits.md](references/rights-and-credits.md)。
 3. **四大专业履约执行器（按实际出现的镜头类型按需读取）**：
 
 | 履约方式 | 适用画面（镜头级路由或单线专片） | 主手册 | 按需专项 |
@@ -44,7 +44,7 @@ metadata:
 ## 五条全局铁律（全包只写这一次）
 
 1. **事实与诚实边界**：不编造事实、数据或界面状态；`truth_mode="exact"` 的历史/新闻镜头寻源失败时走真实历史照片缓推或代码图解，**严禁用写实 AI 冒充真实历史影像**；AI 镜头带显式/隐式生成标识；未试听如实标「待验」，不代填人工批准。
-2. **授权、中性版权与零偷换**：不自动安装 latest、不未经授权调用按量付费接口或对外发布；中性版权（默认 `auto_neutral`）下 R3 时事/纪录片短引由代码自动施加「静音 + 限长 + 来源微标」直接放行，R4 水印/搬运切条硬拦截且**严禁镜像/变速规避指纹**。
+2. **授权、中性版权与零虚假绿灯**：不自动安装 latest、不未经授权调用按量付费接口或对外发布；中性版权（默认 `auto_neutral`）下 R3 时事/纪录片短引须经 `conform.py` 真实物理静音、限长（国内 ≤5.5s / 海外 ≤6.5s）并烧入来源微标后才放行，绝不虚构校验布尔值或占位哈希；R4 水印/搬运硬拦截且**严禁镜像/变速规避指纹**。
 3. **单一时间源**：混合成片以整数帧 `production_plan.json` → `EDL JSON v2` 为唯一真源（单线路线 B 保留 `timeline.json` 兼容）；改动时间数据必重建下游派生，修订产出新文件名并保留旧版。
 4. **声音本地优先与明确决定**：每镜/每段明确「保留原声 / 补素材 / 有意留白」；补音强制先查本地精简音频库（软偏好支持 10%–20% 容差直接采用），仅持正式 `gap_receipt` 才外寻或生成；统一登记 `source-ledger.json` 并派生 `ATTRIBUTION.md`；录屏交付前必检脱敏。
 5. **跨 Skill 清晰分工**：纯静图与视频首帧静图交图像生成 Skill（本 Skill 只做历史真实照片寻源，不建通用图片库）；拉片拆解他人视频交视频分析 Skill；社媒分发交分发 Skill（经 `publish-manifest.json` 交接）。

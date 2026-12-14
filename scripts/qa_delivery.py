@@ -20,7 +20,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "scripts" / "vendor" / "video-director" / "qa_video.py"
 
-DEFAULT_LUFS = -14.0          # 没有 profile 时的目标：主流短视频平台的常见整合响度
+DEFAULT_LUFS = -14.0          # 没有 profile 时的默认目标
+PLATFORM_DEFAULT_LUFS = {"shipinhao": -16.0, "douyin": -14.0, "xhs": -14.0}
 DEFAULT_TRUE_PEAK_MAX = -1.0  # 真峰值上限：AAC 编码会抬高峰值，留 1 dB 余量防削波
 SILENT_LUFS = -70.0            # ebur128 的绝对门限：低于它视为静音轨
 LOUDNESS_TOLERANCE_LU = 1.0   # ±1 LU：平台响度归一的常见容差，见 references/craft-defaults.md
@@ -67,6 +68,9 @@ def resolve_targets(configuration, platform=None):
         why = f"平台 {platform} 不在 profile 中，" if platform else "未指定平台，"
         return {"platform": platform, "target_lufs": num("default"), "true_peak_max": tp,
                 "source": why + "使用 profile 的 default"}
+    if platform and platform in PLATFORM_DEFAULT_LUFS:
+        return {"platform": platform, "target_lufs": PLATFORM_DEFAULT_LUFS[platform], "true_peak_max": tp,
+                "source": f"无 profile 响度配置，使用平台默认 {platform} ({PLATFORM_DEFAULT_LUFS[platform]:g} LUFS)"}
     return {"platform": platform, "target_lufs": DEFAULT_LUFS, "true_peak_max": tp,
             "source": "无 profile 响度配置，使用默认 -14 LUFS"}
 
@@ -78,7 +82,9 @@ def judge_loudness(measured_lufs, measured_tp, target, tp_max):
         reasons.append("整合响度无法测得（可能全程无声）")
     elif abs(measured_lufs - target) > LOUDNESS_TOLERANCE_LU:
         reasons.append(f"整合响度 {measured_lufs:.1f} LUFS 偏离目标 {target:g} 超过 ±{LOUDNESS_TOLERANCE_LU:g} LU")
-    if measured_tp is not None and measured_tp > tp_max:
+    if measured_tp is None or not math.isfinite(measured_tp):
+        reasons.append("真峰值无法测得")
+    elif measured_tp > tp_max:
         reasons.append(f"真峰值 {measured_tp:.1f} dBTP 高于上限 {tp_max:g}")
     return (not reasons), reasons
 
@@ -90,7 +96,19 @@ def _num(v):
 
 
 def read_plan(timeline):
-    """从本仓 timeline 取出计划切点、节拍、安静区间、reads 区间。"""
+    """从本仓 timeline.json 或 production_plan.json 取出计划切点、节拍、reads 与音频需求。"""
+    # Support unified integer-frame `sansheng-video/production-plan/v1` natively!
+    if isinstance(timeline, dict) and timeline.get("schema") == "sansheng-video/production-plan/v1":
+        clk = timeline.get("clock") or {}
+        fps = float(clk.get("fps_num") or 30) / max(1.0, float(clk.get("fps_den") or 1))
+        raw_shots = [s for s in timeline.get("shots", []) if isinstance(s, dict) and isinstance(s.get("range"), list) and len(s["range"]) == 2]
+        raw_shots.sort(key=lambda s: s["range"][0])
+        end_s = max((float(s["range"][1]) / fps for s in raw_shots), default=0.0)
+        bounds = sorted({round(float(v) / fps, 4) for s in raw_shots for v in s["range"] if (float(v) / fps) > 1e-6 and (float(v) / fps) < end_s - 1e-6})
+        beats = sorted({round(float(s["range"][0]) / fps, 4) for s in raw_shots})
+        req_audio = any(str(s.get("sound_mode") or "supplement") != "quiet" for s in raw_shots)
+        return {"cuts": bounds, "beats": beats, "reads": [], "requires_audio": req_audio}
+
     shots = [s for s in timeline.get("shots", []) if isinstance(s, dict)
              and _num(s.get("start")) is not None and _num(s.get("end")) is not None]
     shots.sort(key=lambda s: s["start"])

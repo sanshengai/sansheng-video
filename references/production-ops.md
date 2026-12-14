@@ -19,10 +19,10 @@
 python3 scripts/unitctl.py pin <unit_dir> --unit-id ep101 --family flow-omni
 python3 scripts/assemble_shot_requests.py shots.json --unit <unit_dir> --profile flow-i2v --lint --manifest-json <unit_dir>/dispatch.json --out <unit_dir>/prompts
 
-# 2. 原片入库、选片与装配前门禁
-python3 scripts/unitctl.py admit <unit_dir> --video tmp.mp4 --receipt receipt.json
+# 2. 原片入库（位置参数：unit_dir video_mp4 receipt_json）、选片与装配前门禁
+python3 scripts/unitctl.py admit <unit_dir> tmp.mp4 receipt.json [--dispatch-manifest <unit_dir>/dispatch.json] [--fleet-ledger ~/.sansheng/fleet/fleet.db]
 python3 scripts/unitctl.py select <unit_dir> --shot S01 --aspect 16:9 --attempt a01
-python3 scripts/unitctl.py check <unit_dir>
+python3 scripts/unitctl.py check <unit_dir> [--dispatch-manifest <unit_dir>/dispatch.json]
 ```
 
 ## 二、零常驻多窗口防打架（`scripts/fleet_lease.py`）

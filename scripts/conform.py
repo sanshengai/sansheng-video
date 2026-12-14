@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Deterministic visual conformer for hybrid timelines (`conform.py`).
+"""Deterministic visual conformer & batch plan conformer (`conform.py`).
 
-Unifies heterogeneous clips (archival 4:3, 29.97/60fps news/editorial, 24fps AI, 30fps code)
-into a clean master specification BEFORE EDL assembly:
-- Strict CFR `master_fps` (NO `minterpolate` optical-flow artifacts!).
-- Optional 0.8x smooth slow-mo for 30fps silent B-roll into 24fps master.
-- Automatic Archival PillarBox for 4:3 historical footage inside 16:9 (no ugly stretch/crop).
-- Unified BT.709 `tv` limited color range (`yuv420p`, `SAR 1:1`), optional 2% subtle film grain.
-- Optional subtle corner source badge (`on_screen_text`) rendered cleanly during conform.
+Post-audit v2 guarantees:
+- Strict CFR `master_fps`, `setpts=PTS-STARTPTS`, `-bf 0`, `start_time == 0.0` (100% `assemble_edl` compatible).
+- NO `minterpolate` optical-flow artifacts; 30->24fps slow-mo is opt-in (`silent_broll_slowmo=False` default)
+  so speeches/news/historical action are never accidentally time-stretched.
+- Intermediate encode avoids compounding noise (`subtle_grain=False` default, `-crf 16` intermediate).
+- Physical verification via `ffprobe`: sets `audio_stripped_verified` ONLY when 0 audio streams exist,
+  sets `on_screen_verified` ONLY when Pillow badge was actually rendered, and writes real MP4 metadata
+  disclosure (`comment=AI-Generated-Content`) before setting `ai_disclosure_embedded=True`.
+- `conform_plan()` exports one independent conformed clip per shot (`conformed/Sxx.mp4`), eliminating
+  shared-source rewind errors forever.
 """
 from __future__ import annotations
 
@@ -32,9 +35,11 @@ def probe_video(path: Path) -> dict[str, Any]:
     if proc.returncode != 0:
         raise ValueError(f"ffprobe failed for {path}: {proc.stderr[-200:]}")
     info = json.loads(proc.stdout or "{}")
-    vs = next((s for s in (info.get("streams") or []) if s.get("codec_type") == "video"), None)
+    streams = info.get("streams") or []
+    vs = next((s for s in streams if s.get("codec_type") == "video"), None)
     if not vs:
         raise ValueError(f"No video stream in {path}")
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
 
     def _parse_rate(r: str) -> float:
         if "/" in str(r):
@@ -49,12 +54,13 @@ def probe_video(path: Path) -> dict[str, Any]:
         "pix_fmt": vs.get("pix_fmt") or "yuv420p",
         "color_range": vs.get("color_range") or "unknown",
         "start_time": float(vs.get("start_time") or 0.0),
+        "has_audio": has_audio,
         "duration_s": float((info.get("format") or {}).get("duration") or 0.0),
     }
 
 
 def _render_badge_png(text: str, out_png: Path) -> Path:
-    """Render a crisp semi-transparent corner citation badge PNG via Pillow (works without FFmpeg drawtext)."""
+    """Render a crisp semi-transparent corner citation/disclosure badge PNG via Pillow (no FFmpeg drawtext)."""
     from PIL import Image, ImageDraw, ImageFont
 
     label = str(text or "").strip()
@@ -82,8 +88,8 @@ def _render_badge_png(text: str, out_png: Path) -> Path:
     pad_x, pad_y = 14, 8
     img = Image.new("RGBA", (tw + pad_x * 2, th + pad_y * 2), (0, 0, 0, 0))
     d2 = ImageDraw.Draw(img)
-    d2.rounded_rectangle([0, 0, img.width - 1, img.height - 1], radius=8, fill=(16, 18, 22, 138))
-    d2.text((pad_x - bbox[0], pad_y - bbox[1]), label, font=font, fill=(248, 250, 252, 232))
+    d2.rounded_rectangle([0, 0, img.width - 1, img.height - 1], radius=8, fill=(16, 18, 22, 148))
+    d2.text((pad_x - bbox[0], pad_y - bbox[1]), label, font=font, fill=(248, 250, 252, 236))
     out_png.parent.mkdir(parents=True, exist_ok=True)
     img.save(out_png)
     return out_png
@@ -98,8 +104,8 @@ def build_conform_vf(
     target_h: int,
     target_fps: int,
     archival_pillarbox: bool = True,
-    subtle_grain: bool = True,
-    silent_broll_slowmo: bool = True,
+    subtle_grain: bool = False,
+    silent_broll_slowmo: bool = False,
     strip_audio: bool = True,
     has_badge_input: bool = False,
 ) -> tuple[str, bool]:
@@ -156,18 +162,19 @@ def conform_clip(
     out_s: float | None = None,
     strip_audio: bool = True,
     archival_pillarbox: bool = True,
-    subtle_grain: bool = True,
+    subtle_grain: bool = False,
+    silent_broll_slowmo: bool = False,
     badge_text: str = "",
+    ai_disclosure_note: str = "",
     hw_encode: bool = False,
     head_buffer_frames: int = 4,
 ) -> dict[str, Any]:
-    """Conform a clip to strict CFR, BT.709 tv range, uniform resolution & optional head-buffer."""
+    """Conform a clip to strict CFR, BT.709 tv range, start_time=0, physically verified mute/badge/metadata."""
     source = Path(source).resolve()
     output = Path(output).resolve()
     info = probe_video(source)
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    # Preserve small head-buffer before target in_s so EDL assemble_edl >=3 frame head-buffer always passes
     buf_s = head_buffer_frames / float(fps)
     seek_in = max(0.0, (in_s or 0.0) - buf_s) if in_s is not None else 0.0
     trim_dur = None
@@ -181,6 +188,7 @@ def conform_clip(
         target_w=width, target_h=height, target_fps=fps,
         archival_pillarbox=archival_pillarbox,
         subtle_grain=subtle_grain,
+        silent_broll_slowmo=silent_broll_slowmo,
         strip_audio=strip_audio,
         has_badge_input=has_badge,
     )
@@ -211,7 +219,9 @@ def conform_clip(
         vcodec = "h264_videotoolbox" if hw_encode else "libx264"
         cmd.extend(["-c:v", vcodec])
         if not hw_encode:
-            cmd.extend(["-preset", "medium", "-crf", "19", "-bf", "0"])
+            cmd.extend(["-preset", "medium", "-crf", "16", "-bf", "0"])
+        if ai_disclosure_note.strip():
+            cmd.extend(["-metadata", f"comment={ai_disclosure_note.strip()}"])
         cmd.extend([
             "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
             "-g", str(fps), "-keyint_min", str(fps),
@@ -226,6 +236,9 @@ def conform_clip(
 
     out_info = probe_video(output)
     sha = hashlib.sha256(output.read_bytes()).hexdigest()
+    rec_in = round((in_s - seek_in) if in_s is not None else buf_s, 4)
+    if rec_in < (3.0 / fps):
+        rec_in = round(buf_s, 4)
     return {
         "ok": True,
         "output": str(output),
@@ -234,9 +247,88 @@ def conform_clip(
         "height": out_info["height"],
         "fps": out_info["fps"],
         "start_time": round(out_info["start_time"], 6),
+        "has_audio": out_info["has_audio"],
+        "audio_stripped_verified": (not out_info["has_audio"]),
+        "on_screen_verified": has_badge,
+        "ai_disclosure_embedded": bool(ai_disclosure_note.strip()),
         "duration_s": round(out_info["duration_s"], 3),
-        "recommended_edl_in_s": round((in_s - seek_in) if in_s is not None else buf_s, 4),
+        "recommended_edl_in_s": rec_in,
     }
+
+
+def conform_plan(
+    plan: dict[str, Any],
+    out_dir: Path,
+    *,
+    hw_encode: bool = False,
+    subtle_grain: bool = False,
+) -> dict[str, Any]:
+    """Batch-conform EVERY shot in a production plan into independent per-shot CFR clips.
+
+    Physically burns required badges/depiction labels, strips audio when required, embeds AI
+    disclosure metadata, verifies disk hashes & ffprobe audio absence, and mutates shot
+    `fulfillment` with verified fields ready for `rights.enforce_plan_rights()` + `compile_edl`.
+    """
+    import production_plan as pp
+    import rights as rmod
+
+    clk = pp.clock_from_plan(plan)
+    fps = int(round(clk.fps_float))
+    cw, ch = int(plan["canvas"]["width"]), int(plan["canvas"]["height"])
+    out_dir = Path(out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    missing = []
+    for sh in plan.get("shots") or []:
+        ff = sh.get("fulfillment") or {}
+        src = ff.get("conformed_file") or ff.get("local_file")
+        if not src or not Path(src).is_file():
+            missing.append(sh["id"])
+    if missing:
+        return {"ok": False, "error": "missing_shot_media", "missing_shots": missing}
+
+    conformed_shots: list[dict[str, Any]] = []
+    for sh in plan["shots"]:
+        sid = sh["id"]
+        ff = sh.setdefault("fulfillment", {})
+        dur_s = round(clk.frames_to_seconds(sh["range"][1] - sh["range"][0]), 4)
+        req = rmod.plan_shot_rights_requirements(sh, plan)
+        src = Path(ff.get("local_file") or ff.get("conformed_file")).resolve()
+        in_s = float(ff.get("source_in_s", 0.0))
+        out_s = round(in_s + dur_s + (4.0 / fps), 4)
+        src_info = probe_video(src)
+        if out_s > src_info["duration_s"]:
+            out_s = src_info["duration_s"]
+            in_s = max(0.0, round(out_s - dur_s - (4.0 / fps), 4))
+
+        badge = req["required_badge_text"]
+        ai_note = req["required_ai_disclosure_note"]
+        cres = conform_clip(
+            src,
+            out_dir / f"{sid}.mp4",
+            width=cw, height=ch, fps=fps,
+            in_s=in_s, out_s=out_s,
+            strip_audio=req["must_strip_audio"],
+            archival_pillarbox=True,
+            subtle_grain=subtle_grain,
+            silent_broll_slowmo=bool(sh.get("allow_broll_slowmo", False)),
+            badge_text=badge,
+            ai_disclosure_note=ai_note,
+            hw_encode=hw_encode,
+        )
+        ff.update({
+            "conformed_file": cres["output"],
+            "conformed_in_s": cres["recommended_edl_in_s"],
+            "sha256": cres["sha256"],
+            "audio_stripped": cres["audio_stripped_verified"],
+            "audio_stripped_verified": cres["audio_stripped_verified"],
+            "on_screen_text": badge or ff.get("on_screen_text") or "",
+            "on_screen_verified": cres["on_screen_verified"] if badge else bool(ff.get("on_screen_verified", False)),
+            "ai_disclosure_embedded": cres["ai_disclosure_embedded"] if req["is_ai"] else False,
+        })
+        conformed_shots.append({"shot_id": sid, "output": cres["output"], "sha256": cres["sha256"]})
+
+    return {"ok": True, "conformed_dir": str(out_dir), "shots": conformed_shots}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -250,7 +342,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-s", type=float, default=None)
     ap.add_argument("--keep-audio", action="store_true")
     ap.add_argument("--badge", default="")
-    ap.add_argument("--no-grain", action="store_true")
+    ap.add_argument("--ai-disclosure", default="")
+    ap.add_argument("--grain", action="store_true")
+    ap.add_argument("--allow-slowmo", action="store_true")
     ap.add_argument("--hw-encode", action="store_true")
     args = ap.parse_args(argv)
     res = conform_clip(
@@ -258,8 +352,10 @@ def main(argv: list[str] | None = None) -> int:
         width=args.width, height=args.height, fps=args.fps,
         in_s=args.in_s, out_s=args.out_s,
         strip_audio=not args.keep_audio,
-        subtle_grain=not args.no_grain,
+        subtle_grain=args.grain,
+        silent_broll_slowmo=args.allow_slowmo,
         badge_text=args.badge,
+        ai_disclosure_note=args.ai_disclosure,
         hw_encode=args.hw_encode,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))

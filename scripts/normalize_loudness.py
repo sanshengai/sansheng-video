@@ -43,6 +43,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import shutil
 import subprocess
 import sys
@@ -123,8 +125,30 @@ def normalize_loudness(
     out = Path(output_path) if output_path else _default_out(src)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    # loudnorm: I=集成响度, TP=真峰值(固定 -1.5), LRA=响度范围
+    # Two-pass loudnorm (measure -> linear apply); falls back cleanly to 1-pass on ultra-short clips
     audio_filter = f"loudnorm=I={target_lufs}:TP={TRUE_PEAK_DBTP}:LRA={lra}"
+    pass1 = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-y", "-i", str(src),
+            "-vn", "-af", f"{audio_filter}:print_format=json", "-f", "null", "-",
+        ],
+        check=False, capture_output=True, text=True,
+    )
+    if pass1.returncode == 0 and pass1.stderr:
+        m = re.search(r"\{\s*\"input_i\"[\s\S]*?\}", pass1.stderr)
+        if m:
+            try:
+                stats = json.loads(m.group(0))
+                vals = [stats.get(k) for k in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")]
+                if all(v is not None and str(v) not in ("-inf", "inf", "nan") for v in vals):
+                    audio_filter = (
+                        f"loudnorm=I={target_lufs}:TP={TRUE_PEAK_DBTP}:LRA={lra}:linear=true:"
+                        f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
+                        f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
+                        f"offset={stats['target_offset']}"
+                    )
+            except (ValueError, KeyError, TypeError):
+                pass
 
     cmd: List[str] = [
         "ffmpeg",

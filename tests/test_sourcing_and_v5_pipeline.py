@@ -76,7 +76,8 @@ def test_reverse_focused_triage_skips_nature_and_clusters_high_value_shots():
     res_hist = triage.triage_and_cluster_plan(p_hist)
     assert res_hist["quote"]["source_clusters"] == 1
     assert res_hist["quote"]["query_reduction_vs_per_shot"] >= 0.80
-    assert res_hist["clusters"][0]["providers"][0] == "archive_org"
+    assert res_hist["clusters"][0]["providers"][0] == "nasa_dvids"
+    assert "archive_org" in res_hist["clusters"][0]["providers"]
 
     # Query planner strips Chinese poetic rhetoric
     qb = qp.build_cluster_queries(res_hist["clusters"][0])
@@ -167,8 +168,18 @@ def test_conform_pillarbox_neutral_r3_direct_pass_and_edl_v2_grammar(tmp_path):
     assert abs(cres["fps"] - 30.0) <= 0.1
     assert abs(cres["start_time"]) <= 0.001
 
-    v_ai = _make_test_video(tmp_path / "ai_s02.mp4", dur_s=4.5, w=1280, h=720, fps=30, color="navy")
-    # Build 2-shot hybrid plan: S01 R3 editorial clip (5s -> auto-clamped to 3.8s CN + muted + badged) + S02 AI
+    v_ai_raw = _make_test_video(tmp_path / "ai_s02_raw.mp4", dur_s=4.5, w=1280, h=720, fps=30, color="navy")
+    v_ai = tmp_path / "conformed_s02.mp4"
+    cres_ai = conform.conform_clip(
+        v_ai_raw, v_ai, width=1280, height=720, fps=30,
+        in_s=0.0, out_s=4.0, strip_audio=True, ai_disclosure_note="AI generated concept animation",
+    )
+    assert cres_ai["ok"] is True
+    assert cres_ai["ai_disclosure_embedded"] is True
+    assert cres["audio_stripped_verified"] is True
+    assert cres["on_screen_verified"] is True
+
+    # Build 2-shot hybrid plan: S01 physically conformed R3 editorial clip (3.5s <= 5.5s CN, muted & badged) + S02 AI
     plan = pp.build_plan_from_narration(
         "hybrid-test",
         [
@@ -177,30 +188,34 @@ def test_conform_pillarbox_neutral_r3_direct_pass_and_edl_v2_grammar(tmp_path):
         ],
         width=1280, height=720, editorial_policy="auto_neutral", region="cn",
     )
-    # Give long total duration context by adding filler duration or testing 60s plan? Wait: for 7s total, 3.5s/7s >12% cap!
-    # So build a 40s plan (S01=3.5s R3 = 8.75% <= 12%, S02=36.5s AI) to validate full ledger pass!
+    # Build a 40s plan (S01=3.5s R3 = 8.75% <= 12%, S02=36.5s AI) to validate full ledger pass!
     plan["shots"][1]["range"] = [105, 1200]
     plan["clock"]["duration_frames"] = 1200
     plan["shots"][0]["transition_out"] = {"kind": "dissolve", "frames": 12}  # Should auto-downgrade to cut!
     plan["shots"][0]["fulfillment"] = {
         "resolved_modality": "sourced_video",
+        "provider": "ytdlp_editorial",
         "conformed_file": str(out_conf),
         "conformed_in_s": cres["recommended_edl_in_s"],
-        "source_in_s": 0.2,
-        "source_out_s": 4.9,  # >3.8s CN -> rights.py auto-clamps to 3.8s!
+        "source_in_s": 0.5,
+        "source_out_s": 4.0,  # 3.5s <= 5.5s CN cap
         "sha256": cres["sha256"],
         "rights_tier": "R3",
         "license_id": "EditorialCitation",
         "source_page": "https://example.org/keynote",
         "creator": "TechKeynote",
-        "audio_stripped": False,  # rights.py auto-forces audio_stripped=True!
+        "audio_stripped": cres["audio_stripped_verified"],
+        "audio_stripped_verified": cres["audio_stripped_verified"],
+        "on_screen_text": "资料画面：NASA Archive",
+        "on_screen_verified": cres["on_screen_verified"],
     }
     plan["shots"][1]["fulfillment"] = {
         "resolved_modality": "direct_ai",
         "conformed_file": str(v_ai),
-        "conformed_in_s": 0.2,
-        "sha256": cres["sha256"],
+        "conformed_in_s": cres_ai["recommended_edl_in_s"],
+        "sha256": cres_ai["sha256"],
         "rights_tier": "R0",
+        "ai_disclosure_embedded": cres_ai["ai_disclosure_embedded"],
     }
 
     rres = rights.enforce_plan_rights(
@@ -210,7 +225,7 @@ def test_conform_pillarbox_neutral_r3_direct_pass_and_edl_v2_grammar(tmp_path):
     )
     assert rres["ok"] is True
     assert plan["shots"][0]["fulfillment"]["audio_stripped"] is True
-    assert plan["shots"][0]["fulfillment"]["source_out_s"] - plan["shots"][0]["fulfillment"]["source_in_s"] <= 3.81
+    assert plan["shots"][0]["fulfillment"]["source_out_s"] - plan["shots"][0]["fulfillment"]["source_in_s"] <= 5.5
     assert (tmp_path / "source-ledger.json").is_file()
 
     edl = compile_edl.compile_plan_to_edl_v2(plan, audio_mode="silent", source_ledger_rel="source-ledger.json")

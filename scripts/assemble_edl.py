@@ -136,14 +136,14 @@ def _timing_tolerance(fps):
 
 
 def assemble(edl_path: str, audio_path: Optional[str] = None,
-             output_path: Optional[str] = None, fps: float = DEFAULT_FPS,
+             output_path: Optional[str] = None, fps: Optional[float] = None,
              do_validate: bool = True, audio_mode: Optional[str] = None,
              width: Optional[int] = None, height: Optional[int] = None) -> str:
     """Three-stage assembly with explicit external/source/silent audio intent.
 
-    A supplied external audio file retains the legacy external + 1080x1920
-    behavior. Otherwise audio_mode is mandatory. Source/silent inherit matching
-    source dimensions unless both dimensions are supplied. No audio is mixed.
+    Automatically honors `metadata.width`, `metadata.height`, and `metadata.fps` when
+    declared in EDL v2 (unless explicitly overridden via CLI/caller arguments). Legacy
+    external-audio EDLs without metadata dimensions retain 1080x1920 @ 30fps behavior.
     """
     edl_path = str(Path(edl_path).resolve())
     with open(edl_path, encoding="utf-8") as f:
@@ -152,6 +152,8 @@ def assemble(edl_path: str, audio_path: Optional[str] = None,
     meta = edl.get("metadata", {}) or {}
     if not scenes:
         raise ValueError("EDL has no scenes")
+    if fps is None:
+        fps = float(meta["fps"]) if meta.get("fps") is not None else DEFAULT_FPS
     if not math.isfinite(fps) or fps <= 0 or fps > 240:
         raise ValueError("fps must be finite and in (0, 240]")
     audio_path = audio_path or edl.get("audio_file")
@@ -180,7 +182,9 @@ def assemble(edl_path: str, audio_path: Optional[str] = None,
     if (width is None) != (height is None):
         raise ValueError("width and height must be supplied together")
     if width is None:
-        if audio_mode == "external":
+        if isinstance(meta.get("width"), int) and isinstance(meta.get("height"), int):
+            width, height = int(meta["width"]), int(meta["height"])
+        elif audio_mode == "external":
             width, height = TARGET_WIDTH, TARGET_HEIGHT
         elif len(sizes) == 1:
             width, height = next(iter(sizes))
@@ -352,7 +356,7 @@ def main(argv=None):
     parser.add_argument("--audio", help="external audio; explicitly replaces source audio")
     parser.add_argument("--audio-mode", choices=("external", "source", "silent"))
     parser.add_argument("--out")
-    parser.add_argument("--fps", type=float, default=DEFAULT_FPS)
+    parser.add_argument("--fps", type=float, default=None, help="Output FPS (defaults to EDL metadata.fps or 30)")
     parser.add_argument("--width", type=int)
     parser.add_argument("--height", type=int)
     parser.add_argument("--no-validate", action="store_true", help="legacy EDL checks only; media checks remain mandatory")

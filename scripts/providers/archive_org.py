@@ -6,21 +6,36 @@ import re
 import urllib.parse
 from typing import Any
 
-from .base import DEFAULT_CACHE_DIR, SourcingCandidate, SourceProvider, http_get_json, is_watermarked_url_or_title
+from .base import (
+    DEFAULT_CACHE_DIR,
+    SourcingCandidate,
+    SourceProvider,
+    http_get_json,
+    is_watermarked_url_or_title,
+    strip_exclusion_flags,
+)
 
 ADV_SEARCH_API = "https://archive.org/advancedsearch.php"
 METADATA_API = "https://archive.org/metadata/"
 
+_PD_NEGATION_RE = re.compile(
+    r"(?:not\s+(?:in\s+the\s+)?public\s+domain|no\s+longer\s+public\s+domain|"
+    r"all\s+rights\s+reserved|copyright\s+protected|copyrighted|restricted\s+use)",
+    re.I,
+)
+
 
 def _classify_archive_license(license_url: str, rights_text: str) -> tuple[str, str, bool]:
     low = f"{license_url} {rights_text}".lower()
+    # Check explicit copyright / negation BEFORE matching "public domain"!
+    if _PD_NEGATION_RE.search(low):
+        return ("ArchiveRestricted", "R3", True)
     if any(k in low for k in ("publicdomain", "public domain", "cc0", "zero/1.0", "mark/1.0", "no known copyright")):
         return ("PublicDomain", "R1", False)
     if "/licenses/by/" in low or "cc-by" in low or "attribution" in low:
-        if "nc" in low or "nd" in low or "sa" in low:
+        if any(tok in low for tok in ("by-nc", "by-nd", "by-sa", "/nc/", "/nd/", "/sa/", "noncommercial", "noderivs", "sharealike")):
             return ("CC-Restricted", "R3", True)
         return ("CC-BY", "R2", True)
-    # Archive items with unknown/unspecified license default safely to R3 (editorial citation) unless PD proven
     if license_url:
         return (license_url[:80], "R3", True)
     return ("ArchiveUnspecified", "R3", True)
@@ -63,7 +78,7 @@ class ArchiveOrgProvider(SourceProvider):
     ) -> list[SourcingCandidate]:
         if media_kind != "video" or not query.strip():
             return []
-        q_clean = re.sub(r"-\w+", "", query).strip()
+        q_clean = strip_exclusion_flags(query)
         q_expr = f"({q_clean}) AND mediatype:(movies)"
         params = urllib.parse.urlencode([
             ("q", q_expr),

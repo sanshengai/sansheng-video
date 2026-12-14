@@ -11,11 +11,12 @@
   ```sh
   # 1. 纯本机 DSP 自动提取 LUFS/BPM/人声频段占比/循环点与 15ms SFX 瞬态锚点
   python3 scripts/audio_dsp_ingest.py track.mp3 --kind music
-  # 2. 本地优先检索（支持中英文同义词、防连续刷屏疲劳衰减与 10-20% 凑合容差）
+  # 2. 本地优先检索（支持中英文同义词、具体动作词精准区分、防疲劳衰减与 10-20% 容差）
+  python3 scripts/svideo.py resolve --audio-kind sfx --audio-class 键盘 --audio-action typing
   python3 scripts/audio_resolver.py --catalog catalog_v3.json resolve --kind music --class-id 理性科普 --mood 专注 --under-dialogue
-  # 3. 核查 136 条核心编制覆盖率与缺口
+  # 3. 核查核心编制覆盖率与缺口（公开最低编制 136 条：40 BGM + 96 SFX）
   python3 scripts/audio_resolver.py --catalog catalog_v3.json coverage
-  # 4. 短 BGM 节拍无缝循环拼接至目标片长（如 60s -> 180s）
+  # 4. 短 BGM 节拍无缝循环拼接并保留自然尾奏（如 60s -> 180s）
   python3 scripts/bgm_stitcher.py short_bgm.mp3 --out bed_180s.wav --duration 180
   ```
 - **已配置 Profile**（经 `SANSHENG_VIDEO_PROFILE_DIR` 或仓根 gitignored `profile/` 软链指向目录内的 `profile.json`）：读取 `context_file`、`brand`、`media_library` 与 `delivery` 覆盖项；未配置时走纯开源中性模式。
@@ -31,16 +32,16 @@
 ## 三、便携开源素材与配音 CLI（无外部服务时可用）
 
 ### 1. Openverse 开源音效（`scripts/openverse_audio.py`）
-- 仅检索可商用许可（CC0 / CC BY），每轮最多浏览 3 条候选并保存来源回执：
+- 仅检索可商用许可（CC0 / CC BY），外寻前先持本地 `audio_resolver.py` 产出的 `gap_receipt`（`--gap-receipt` 强验 `fallback_allowed: true`），每轮最多浏览 3 条候选并保存来源回执：
   ```sh
-  python3 scripts/openverse_audio.py search "soft page turn" --limit 3 --out assets/candidates.json
+  python3 scripts/openverse_audio.py search "soft page turn" --limit 3 --gap-receipt work/gap.json --out assets/candidates.json
   python3 scripts/openverse_audio.py fetch --record assets/candidates.json --id <asset_id> --output assets/page_turn.mp3
   ```
 
-### 2. Pexels 实拍素材（`scripts/stock_media.py`）
-- 配置 `PEXELS_API_KEY` 时直接 API 检索并写来源回执；未配 key 时输出同源浏览器检索链接，由用户或授权会话手动选取并登记授权：
+### 2. 可选现代办公/城市实拍补充（`providers/pixabay.py`、`scripts/stock_media.py`）
+- 配置 `PIXABAY_API_KEY`（当前免费开放，自动 24h 缓存）或既有 `PEXELS_API_KEY` 时，仅对现代办公/城市实拍镜头启用（不搜自然风光与通用空镜）：
   ```sh
-  python3 scripts/stock_media.py search "forest sunlight" --orientation landscape --out stock/candidates.json
+  python3 scripts/stock_media.py search "modern tech office" --orientation landscape --out stock/candidates.json
   ```
 
 ### 3. 便携本地配音接口与对话表演（`scripts/synthesize_narration.py`）

@@ -542,14 +542,17 @@ def check_unit(
     if expected_rows is None and isinstance(unit.get("expected_shots"), list):
         expected_rows = unit["expected_shots"]
 
+    expected_hash_by_pair: dict[tuple[str, str], str] = {}
     if expected_rows is not None:
         if not expected_rows:
             errors.append({"code": "empty_expected_shots", "message": "Expected shot list is empty"})
         else:
-            exp_pairs = {
-                (str(r.get("shot_id") or r.get("id") or "").strip(), str(r.get("aspect") or "16:9").strip())
-                for r in expected_rows
-            }
+            exp_pairs = set()
+            for r in expected_rows:
+                pair = (str(r.get("shot_id") or r.get("id") or "").strip(), str(r.get("aspect") or "16:9").strip())
+                exp_pairs.add(pair)
+                if r.get("request_hash"):
+                    expected_hash_by_pair[pair] = str(r["request_hash"])
             act_pairs = {
                 (str(e.get("shot_id") or "").strip(), str(e.get("aspect") or "16:9").strip())
                 for e in sels.values()
@@ -586,6 +589,15 @@ def check_unit(
             continue
         if rc.get("binding_hash") != unit["pin"]["binding_hash"]:
             errors.append({"key": key, "code": "stale_binding_hash"})
+            continue
+        spair = (str(entry.get("shot_id") or "").strip(), str(entry.get("aspect") or "16:9").strip())
+        if spair in expected_hash_by_pair and rc.get("request_hash") != expected_hash_by_pair[spair]:
+            errors.append({
+                "key": key,
+                "code": "request_hash_mismatch",
+                "expected": expected_hash_by_pair[spair],
+                "actual": rc.get("request_hash"),
+            })
             continue
         actual_sha = sha256_file(vid_path)
         if actual_sha != rc.get("sha256") or actual_sha != entry.get("sha256"):
@@ -749,7 +761,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             import fleet_lease
             ledger = fleet_lease.LeaseLedger(Path(args.fleet_ledger))
-            verify_fn = ledger.verify_fencing_token
+            verify_fn = ledger.verify_token
         res = admit_clip(
             udir,
             Path(args.video_mp4),

@@ -204,7 +204,7 @@ def test_source_ledger_neutral_r3_r4_onscreen_and_empty_checks():
     md = sl.render_attribution_md(ledger_ok)
     assert "Eric Matyas" in md and "news-01" in md
 
-    # Anti-examples: R4 blocked, R3 audio not stripped, R3 >3.8s cn, unverified on_screen, missing AI disclosure
+    # Anti-examples: R4 blocked, R3 audio not stripped, R3 >5.5s cn, unverified on_screen, missing AI disclosure
     ledger_bad = sl.build_ledger("demo-bad", [
         {
             "asset_id": "wm-01",
@@ -221,7 +221,7 @@ def test_source_ledger_neutral_r3_r4_onscreen_and_empty_checks():
             "rights_tier": "R3",
             "license_id": "EditorialCitation",
             "source_page": "https://example.org/news",
-            "used_intervals_s": [[0.0, 5.2]],
+            "used_intervals_s": [[0.0, 6.2]],
             "audio_stripped": False,
             "on_screen_text": "",
             "file_sha256": good_sha,

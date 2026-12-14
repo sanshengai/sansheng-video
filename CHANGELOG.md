@@ -2,11 +2,19 @@
 
 ## [未发布]
 
-新增免费可商用的 Pixabay Video API 可选寻源插件与 `.env` 自动加载能力，使配置了免费 `PIXABAY_API_KEY`（或既有 `PEXELS_API_KEY`）的用户无需导出全局环境变量即可开箱解锁现代办公/城市实拍补充通道，与 `4.2.0` 完全向后兼容。
+围绕双独立代码审查暴露的端到端接缝完成系统性加固与闭环修复，同时新增免费可商用 Pixabay Video API 可选寻源插件与 `.env` 自动加载能力；所有公开接口与 `4.2.0` 完全向后兼容。
 
 **新增**
-- **Pixabay Video API 可选寻源插件（`scripts/providers/pixabay.py`、`scripts/source_fulfill.py`、`scripts/source_triage.py`）**：接入免费商用 `https://pixabay.com/api/videos/`（R1 Pixabay License），默认遵循官方 24 小时本地缓存且缓存键与错误日志严格剥离密钥，优选 ≤1080p 高清 MP4 并按横竖画幅过滤。
-- **Skill 根 `.env` 自动回退加载（`setup.py`、`scripts/providers/base.py`）**：环境变量优先、缺失时自动读取 gitignored `.env` 中的可选 Key 与 `SANSHENG_AUDIO_CATALOG` 路径，避免不同终端/会话重复导出。
+- **Pixabay Video API 可选寻源插件与 `.env` 自动加载（`scripts/providers/pixabay.py`、`scripts/providers/base.py`、`setup.py`）**：接入免费商用 `https://pixabay.com/api/videos/`（R1 Pixabay License），默认遵循官方 24 小时本地缓存且缓存键与错误日志严格剥离密钥；环境变量缺失时自动回退读取 gitignored `.env` 中的可选 Key 与 `SANSHENG_AUDIO_CATALOG` 路径。
+- **双语导演提示词与视觉验片闭环门禁（`schemas/production-plan.schema.json`、`scripts/source_triage.py`、`scripts/query_planner.py`、`scripts/source_review.py`、`scripts/source_fulfill.py`）**：计划 IR 新增 `automation` 全局策略块与镜头级 `entity_type / action / search_queries:{en,zh} / preferred_modality / speech_quote / evidence_note`；分流新增第 4 模态 `still_image_kenburns`（公元前/1880 年前古史与静态概念直出，永不盲搜视频）与 `archival_photo_first` 车道，且确立 `truth_mode="exact"` 硬优先级（不被 `episode_pure_ai` 或 `character_locked` 压制）；寻源未收到结构化视觉裁决时绝不静默放行，自动输出 `sourcing_montage.png` + `review_packet.json` 并标记 `PENDING_VISUAL_REVIEW`（黄区 `exact` 输出 `PENDING_EXCEPTION_CONFIRM`）。
+- **物理批处理精修、真成片装配与跨件互绑验收（`scripts/conform.py`、`scripts/source_ledger.py`、`scripts/svideo.py`、`scripts/mix_production_audio.py`）**：新增 `conform_plan()` 逐镜独立输出 CFR/BT.709 中间件并实测去音/角标/AI 声明元数据；`svideo build` 支持 `--conform --assemble --apply-overlays --narration --out-mp4` 端到端产出带多轨定时音效的可播放 MP4；`svideo verify` 新增 `verify_edl_ledger_binding()` 跨件互绑校验（工程名、全镜覆盖、版权级别、片段时长与磁盘真 SHA-256）及 `--video --plan` 音频存在性核验。
+- **双审计反例回归套件（`tests/test_audit_p0_closure.py`）**：固化 14 项 P0 级反例与空输入校验（含伪造 SHA-256、未审误配、FFmpeg 扫描异常、跨项目篡改、时间码零漂移、未注册租约拦截与模板校验）。
+
+**修复与加固**
+- **消灭版权与视觉验收「纸面放行」**：`rights.py` 彻底移除自动伪造 `audio_stripped / on_screen_verified / ai_disclosure_embedded / 0000...` 哈希逻辑，改为实测磁盘 SHA-256 与 `ffprobe` 音轨并汇总上报全部违规；统一全链路 R3 单段上限口径（国内 `5.5s` / 海外 `6.5s`）；`source_ledger.py` 拦截全零占位哈希、占位署名及未经显式授权的 `CC-BY-SA`。
+- **修复双语寻源与多渠道盲区**：`query_planner.py` 修正纯年份数字误杀中文实体词缺陷（`1989 柏林墙倒塌` 完整保留中文实体与任务编号如 `Apollo 11`），补齐 `pixabay / pexels` 独立纯净视觉槽与 `ytdlp_bilibili` 中文槽；`source_fulfill.py` 解除 3 渠道硬截断并按时间线单调递增分配簇内窗口，接入 `ytdlp_editorial.inspect_anchors()` 章节/字幕/heatmap 定段与 24 小时检索缓存，`archive_org.py` 优先识别 `not public domain` 否定句式降级为 R3，`wikimedia.py` 默认拦截 `CC-BY-SA` 与非照片图标/地图，`segment_locator.py` 对 FFmpeg 扫描非零退出直接报错不再返回假干净窗口。
+- **修复音频语义塌缩、尾奏截断与双趟响度**：`audio_resolver.py` 补齐物理动作中英同义词与标题直配权重（消除 113 个中文别名塌缩至字母序前 22 条素材的问题），透传真实 `creator / source_page`；`bgm_stitcher.py` 循环拼接前预留并交叉淡化保留原曲尾奏；`mix_production_audio.py` 新增多轨定时 `sfx_cues` 混音并修正多音效输入流索引；`normalize_loudness.py` 升级真双趟 EBU R128 响度归一化；`openverse_audio.py` 支持 `--gap-receipt` 门禁校验。
+- **修复时钟累积漂移、画幅挤压、租约与质检缺口**：`production_plan.py` 改为有理数累积边界取整（`100×1.01s @ 30fps = 3030 帧` 零漂移）并严拒 `fps_den=0`；`assemble_edl.py` 自动继承 EDL v2 `metadata.width / height / fps`（不再把 `16:9 @ 24fps` 误压成 `1080×1920 @ 30fps`）；`unitctl.py` 修正 `verify_token` 接线并在 `check_unit()` 中复验 `request_hash`；`fleet_lease.py` 拦截未注册资源防绕过 `metered` 计费门禁；`qa_delivery.py` 原生解析 `production-plan/v1`、补齐无 profile 平台默认响度且在真峰值缺失时明确判失败；同步修正 `references/{standards,production-ops,delivery-and-qa,sourcing,rights-and-credits}.md` 模板与命令示例。
 
 ## [4.2.0] -- 2026-12-14
 

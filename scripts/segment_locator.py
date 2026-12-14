@@ -66,9 +66,11 @@ def choose_anchor_window(
         w_en = min(dur, w_st + window_len_s)
         return (round(w_st, 2), round(w_en, 2), "heatmap_peak")
 
-    # Priority 4: Golden middle [22%, 60%] avoiding intro/outro logos & credits
+    # Priority 4: Golden middle [22%, 65%] avoiding intro/outro logos & credits
     w_st = round(dur * 0.22, 2)
-    w_en = round(min(dur * 0.85, w_st + window_len_s), 2)
+    w_en = round(min(dur * 0.65, w_st + window_len_s), 2)
+    if w_en <= w_st + 2.0:
+        w_en = round(min(dur * 0.85, w_st + window_len_s), 2)
     return (w_st, w_en, "golden_middle")
 
 
@@ -94,6 +96,8 @@ def scan_clip_signals(video_path: Path, *, scdet_threshold: float = 12.0, timeou
     )
     cmd = ["ffmpeg", "-hide_banner", "-i", str(video_path), "-vf", vf, "-an", "-f", "null", "-"]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0:
+        raise RuntimeError(f"FFmpeg signal scan failed (rc={proc.returncode}): {(proc.stderr or '')[-300:]}")
     log = (proc.stderr or "") + "\n" + (proc.stdout or "")
 
     cuts = sorted({round(float(m), 3) for m in _SCDET_RE.findall(log) if 0.1 < float(m) < dur - 0.1})
@@ -105,6 +109,7 @@ def scan_clip_signals(video_path: Path, *, scdet_threshold: float = 12.0, timeou
     crop_box = [int(x) for x in crops[-1]] if crops else None
 
     return {
+        "ok": True,
         "duration_s": round(dur, 3),
         "cuts": cuts,
         "black_intervals": blacks,
@@ -126,6 +131,8 @@ def select_golden_windows(
     max_windows: int = 3,
 ) -> list[dict[str, Any]]:
     """Carve cut-free, black-free, freeze-free sub-clip windows with 0.4s cut-edge inset."""
+    if scan.get("ok") is False:
+        return []
     dur = float(scan.get("duration_s") or 0.0)
     if dur <= 0 or target_s <= 0:
         return []

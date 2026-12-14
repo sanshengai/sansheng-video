@@ -10,6 +10,18 @@
     "editorial_policy": { "type": "string", "enum": ["auto_neutral", "strict_cleared"], "default": "auto_neutral" },
     "region": { "type": "string", "enum": ["cn", "global"], "default": "cn" },
     "continuity_scope": { "type": "string", "enum": ["group", "episode"], "default": "group" },
+    "automation": {
+      "type": "object",
+      "properties": {
+        "review_mode": { "type": "string", "enum": ["exceptions_only", "auto_strict", "manual_all"], "default": "exceptions_only" },
+        "allow_archival_photo": { "type": "boolean", "default": true },
+        "allow_generic_stock": { "type": "boolean", "default": true },
+        "allow_share_alike": { "type": "boolean", "default": false },
+        "exact_fallback": { "type": "string", "enum": ["archival_photo", "code_diagram", "stylized_labeled"], "default": "archival_photo" },
+        "max_generation_seconds": { "type": "number", "minimum": 0, "default": 120 },
+        "max_attempts_per_shot": { "type": "integer", "minimum": 1, "default": 2 }
+      }
+    },
     "clock": {
       "type": "object",
       "required": ["fps_num", "fps_den", "duration_frames"],
@@ -47,9 +59,25 @@
           "truth_mode": { "type": "string", "enum": ["exact", "representative", "illustrative", "fictional"] },
           "brief": { "type": "string", "minLength": 1 },
           "entity": { "type": ["string", "null"] },
+          "entity_type": { "type": ["string", "null"], "enum": ["person", "company", "product", "landmark", "event", "concept", null] },
+          "action": { "type": ["string", "null"] },
           "era": { "type": ["string", "null"] },
           "location": { "type": ["string", "null"] },
           "category": { "type": "string" },
+          "preferred_modality": {
+            "type": ["string", "null"],
+            "enum": ["sourced_video", "sourced_archival_photo", "code_motion", "still_image_kenburns", "direct_ai", null]
+          },
+          "search_queries": {
+            "type": ["object", "null"],
+            "properties": {
+              "en": { "type": "string" },
+              "zh": { "type": "string" }
+            }
+          },
+          "speech_quote": { "type": "boolean", "default": false },
+          "evidence_note": { "type": "string" },
+          "allow_broll_slowmo": { "type": "boolean", "default": false },
           "continuity_group": { "type": "string", "default": "default" },
           "character_locked": { "type": "boolean", "default": false },
           "sound_mode": { "type": "string", "enum": ["source", "supplement", "quiet"], "default": "supplement" },

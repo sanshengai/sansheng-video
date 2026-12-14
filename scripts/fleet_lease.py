@@ -587,6 +587,12 @@ class LeaseLedger:
         authorize_budget_usd: float | None = None,
     ) -> tuple[bool, dict[str, Any] | None]:
         res = conn.execute("SELECT * FROM resources WHERE resource_id = ?", (rid,)).fetchone()
+        if res is None and not rid.startswith(("principal:", "egress:", "egress/")):
+            return False, {
+                "resource_id": rid,
+                "code": "unregistered_resource",
+                "reason": "Resource must be registered via sync_fleet before acquiring lease (blocks unregistered metered billing bypass)",
+            }
         if res is not None:
             if res["mode"] == "disabled":
                 return False, {"resource_id": rid, "code": "disabled", "reason": "Resource mode is disabled"}
@@ -672,7 +678,10 @@ class LeaseLedger:
                 if not ok and blk:
                     blockers.append(blk)
             if blockers:
-                hard_codes = {"disabled", "metered_billing_unauthorized", "metered_budget_missing_or_zero", "metered_authorization_expired"}
+                hard_codes = {
+                    "disabled", "unregistered_resource",
+                    "metered_billing_unauthorized", "metered_budget_missing_or_zero", "metered_authorization_expired",
+                }
                 status = "DENIED" if any(b["code"] in hard_codes for b in blockers) else "WAIT"
                 return {"ok": False, "status": status, "requested": expanded, "blockers": blockers}
 
@@ -1201,6 +1210,10 @@ class LeaseLedger:
             return {"ok": True, "effect_id": effect_id, "state": state, "external_ref": merged}
 
     # ── Status & Explain ─────────────────────────────────────────────────
+
+    def verify_fencing_token(self, resource_id: str, token: int) -> bool:
+        """Backward-compatible alias for verify_token()."""
+        return self.verify_token(resource_id, token)
 
     def status(self, *, now: float | None = None) -> dict[str, Any]:
         ts = _now() if now is None else float(now)

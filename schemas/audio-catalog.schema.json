@@ -53,6 +53,8 @@
           "signature_cue": { "type": "boolean", "default": false },
           "rights_tier": { "type": "string", "enum": ["R0", "R1", "R2", "R4"] },
           "license_id": { "type": "string" },
+          "creator": { "type": "string" },
+          "source_page": { "type": "string" },
           "attribution_required": { "type": "boolean", "default": false },
           "attribution_placement": { "type": "string", "enum": ["none", "credits", "on_screen"], "default": "none" },
           "duration_ms": { "type": "integer", "minimum": 1 },

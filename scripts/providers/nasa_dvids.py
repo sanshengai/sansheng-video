@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import urllib.parse
 
-from .base import DEFAULT_CACHE_DIR, SourcingCandidate, SourceProvider, http_get_json
+from .base import DEFAULT_CACHE_DIR, SourcingCandidate, SourceProvider, http_get_json, strip_exclusion_flags
 
 NASA_SEARCH = "https://images-api.nasa.gov/search"
 
@@ -22,7 +22,7 @@ class NasaProvider(SourceProvider):
         media_kind: str = "video",
         cache_dir: Path | None = DEFAULT_CACHE_DIR,
     ) -> list[SourcingCandidate]:
-        q_clean = re.sub(r"-\w+", "", query).strip()
+        q_clean = strip_exclusion_flags(query)
         if not q_clean:
             return []
         mtype = "video" if media_kind == "video" else "image"
@@ -66,6 +66,9 @@ class NasaProvider(SourceProvider):
                     break
             dc = str(meta.get("date_created") or "")
             year = dc[:4] if len(dc) >= 4 and dc[:4].isdigit() else ""
+            # Check for explicit third-party copyright/restriction notes in NASA descriptions
+            desc_raw = str(meta.get("description") or "")
+            has_third_party_cr = bool(re.search(r"(?:copyright|©|all rights reserved|courtesy of (?!nasa))", desc_raw, re.I))
             results.append(SourcingCandidate(
                 provider=self.name,
                 asset_id=nasa_id,
@@ -76,10 +79,10 @@ class NasaProvider(SourceProvider):
                 thumbnail_url=thumb,
                 creator=str(meta.get("center") or "NASA"),
                 year=year,
-                license_id="NASA-PublicDomain",
+                license_id="NASA-ThirdPartyRestricted" if has_third_party_cr else "NASA-PublicDomain",
                 license_url="https://www.nasa.gov/nasa-brand-center/images-and-media/",
-                rights_tier="R1",
-                attribution_required=False,
-                description=str(meta.get("description") or "")[:400],
+                rights_tier="R2" if has_third_party_cr else "R1",
+                attribution_required=has_third_party_cr,
+                description=desc_raw[:400],
             ))
         return results

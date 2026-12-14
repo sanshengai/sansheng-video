@@ -130,29 +130,12 @@ def check_fleet(profile_dir=None) -> dict:
 
 
 def _read_env(name: str) -> str:
-    val = os.environ.get(name, "").strip()
-    if val:
-        return val
-    env_file = ROOT / ".env"
-    if not env_file.is_file():
-        return ""
+    sys.path.insert(0, str(ROOT / "scripts"))
     try:
-        for raw_line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            k = k.strip()
-            if k.startswith("export "):
-                k = k[7:].strip()
-            if k == name:
-                v = v.strip()
-                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
-                    v = v[1:-1]
-                return v.strip()
-    except OSError:
-        return ""
-    return ""
+        from providers.base import read_env_var
+        return read_env_var(name, env_file=ROOT / ".env")
+    except Exception:
+        return os.environ.get(name, "").strip()
 
 
 def _read_skill_version() -> str:
@@ -205,6 +188,9 @@ def capabilities(profile_dir=None) -> dict:
         }
     media_cfg = cfg.get("media_library") if isinstance(cfg.get("media_library"), dict) else {}
     tools_present = {name: bool(shutil.which(name)) for name in ("node", "ffmpeg", "ffprobe", "yt-dlp", "uv")}
+    cat_env = _read_env("SANSHENG_AUDIO_CATALOG")
+    cat_from_prof = (Path(str(media_cfg.get("root"))).expanduser() / "catalog_v3.json") if media_cfg.get("root") else None
+    cat_exists = bool((cat_env and Path(cat_env).expanduser().is_file()) or (cat_from_prof and cat_from_prof.is_file()))
     return {
         "skill": "sansheng-video",
         "version": _read_skill_version(),
@@ -219,11 +205,11 @@ def capabilities(profile_dir=None) -> dict:
             "optional_key_providers": {
                 "pixabay": bool(_read_env("PIXABAY_API_KEY")),
                 "pexels": bool(_read_env("PEXELS_API_KEY")),
-                "coverr": bool(_read_env("COVERR_API_KEY")),
             },
         },
         "audio_library": {
-            "configured": bool(media_cfg.get("root")) or bool(_read_env("SANSHENG_AUDIO_CATALOG")),
+            "configured": bool(media_cfg.get("root")) or bool(cat_env),
+            "catalog_v3_ready": cat_exists,
             "has_tool": bool(media_cfg.get("tool")),
         },
         "fleet": fleet_info,

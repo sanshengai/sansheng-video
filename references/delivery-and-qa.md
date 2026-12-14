@@ -33,11 +33,11 @@ python3 scripts/qa_delivery.py master.mp4 [--timeline timeline.json] --out qa/ [
 ## 二、浅层打包与中性发布交接
 
 ```sh
-# 1. 将成片、封面、说明与 SHA-256 校验打包至浅层交付目录（不动原工程）
-python3 scripts/package_delivery.py --video master.mp4 --out-dir delivery/ [--cover cover.webp]
+# 1. 将成片、封面、说明与 SHA-256 校验打包至浅层交付目录（位置参数：spec.json delivery_dir）
+python3 scripts/package_delivery.py delivery/spec.json delivery/
 
-# 2. 导出中性发布交接清单（publish-manifest.json），供下游社媒分发工具消费
-python3 scripts/export_publish.py delivery/delivery.json --out delivery/publish-manifest.json
+# 2. 导出中性发布交接清单（publish-manifest.json），联动核验 source-ledger.json
+python3 scripts/export_publish.py delivery/delivery.json --targets targets.json --output delivery/publish-manifest.json [--source-ledger work/source-ledger.json --region cn]
 ```
 
 多集或阶段验收建议附可直接点击播放的本地 HTML 看板，便于作者快速逐条核对；若看板需跨版本 A/B 评估新旧 Skill 产出效果，使用 `scripts/provenance.py stamp` 为新出片写入中性 `build_meta.json`（记录实际启用的技法计数与 Skill 版本），历史旧片保持零改动、只读标为「旧版」。

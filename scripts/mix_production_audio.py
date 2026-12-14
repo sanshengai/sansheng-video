@@ -50,7 +50,7 @@ def finite(value, label):
 def mix(video, narration, music, output, speech_intervals, *, source_audio='reject',
         music_gain=.15, duck_gain=.03, narration_gain=1., normalize_lufs=None,
         parent_receipt=None, attack=.1, release=.25, narration_offset=0.,
-        vocal_eq_nudge=False):
+        vocal_eq_nudge=False, sfx_cues=None):
     """Mix music at t=0, narration at its explicit offset; never truncate.
 
     source_audio: reject (default), preserve (add original lane), or replace
@@ -149,16 +149,42 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
     filters = [f"[1:a:0]adelay={narration_offset*1000}:all=1,volume={narration_gain},apad=whole_dur={duration},atrim=duration={duration}[voice]",
                f"[2:a:0]aeval='{expressions}'{eq_chain},atrim=duration={duration}[bed]"]
     lanes = '[voice][bed]'
+    count = 2
     if source_tracks and source_audio == 'preserve':
         filters.append(f'[0:a:0]apad=whole_dur={duration},atrim=duration={duration}[original]')
         lanes += '[original]'
-    count = 3 if source_tracks and source_audio == 'preserve' else 2
+        count += 1
+    sfx_inputs: list[str] = []
+    valid_sfx: list[dict] = []
+    for s_idx, sc in enumerate(sfx_cues or []):
+        sp = Path(sc['file']).resolve()
+        if not sp.is_file():
+            raise ValueError(f'sfx file missing: {sp}')
+        at_s = finite(sc.get('at_s', 0.0), 'sfx at_s')
+        if at_s < 0 or at_s >= duration:
+            continue
+        gain_db = finite(sc.get('gain_db', -6.0), 'sfx gain_db')
+        trim_ms = max(0.0, finite(sc.get('trim_onset_ms', 0.0), 'sfx trim_onset_ms'))
+        in_idx = 3 + len(valid_sfx)
+        sfx_inputs.extend(['-i', str(sp)])
+        inputs[str(sp)] = digest(sp)
+        lbl = f'sfx{s_idx}'
+        delay_ms = int(round(at_s * 1000.0))
+        trim_clause = f'atrim=start={trim_ms/1000.0:.4f},asetpts=PTS-STARTPTS,' if trim_ms > 0 else ''
+        filters.append(
+            f'[{in_idx}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,{trim_clause}'
+            f'volume={gain_db:.2f}dB,adelay={delay_ms}:all=1,apad=whole_dur={duration},atrim=duration={duration}[{lbl}]'
+        )
+        lanes += f'[{lbl}]'
+        count += 1
+        valid_sfx.append({'file': str(sp), 'at_s': at_s, 'gain_db': gain_db, 'trim_onset_ms': trim_ms})
     filters.append(f'{lanes}amix=inputs={count}:duration=longest:normalize=0[mix]')
     commands = []
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='audio-mix-', dir=output.parent) as temp:
         candidate = Path(temp) / 'mixed.mp4'
         command = ['ffmpeg', '-v', 'error', '-nostdin', '-i', str(video), '-i', str(narration), '-i', str(music),
+                   *sfx_inputs,
                    '-filter_complex', ';'.join(filters), '-map', '0:v:0', '-map', '[mix]', '-c:v', 'copy',
                    '-c:a', 'aac', '-b:a', '192k', '-t', str(duration), '-movflags', '+faststart', str(candidate)]
         run(command); commands.append(command)
@@ -187,6 +213,7 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
                'music_gain': music_gain, 'duck_gain': duck_gain, 'narration_gain': narration_gain,
                'attack': attack, 'release': release, 'duck_envelope': 'sample_linear_minimum',
                'event_music_ducks': event_ducks,
+               'sfx_cues': valid_sfx,
                'narration_offset': narration_offset,
                'normalize_lufs': normalize_lufs, 'video_packets_sha256': after_video,
                'duration': duration, 'anchor_basis': 'caller_supplied_block_intervals_not_word_alignment'}
@@ -222,6 +249,7 @@ def main():
     parser.add_argument('--normalize-lufs', type=float)
     parser.add_argument('--parent-receipt', type=Path)
     parser.add_argument('--vocal-eq-nudge', action='store_true', help='Carve gentle -3.5dB pocket at 1.8kHz on BGM under dialogue')
+    parser.add_argument('--sfx-cues', type=Path, default=None, help='Optional JSON array of timed SFX cues [{file, at_s, gain_db, trim_onset_ms}]')
     parser.add_argument('--_worker', action='store_true', help=argparse.SUPPRESS)
     args = vars(parser.parse_args())
     if not args.pop('_worker'):
@@ -230,6 +258,8 @@ def main():
         command = [sys.executable, '-B', str(Path(__file__).resolve()), *sys.argv[1:], '--_worker']
         return subprocess.run(managed_command(command)).returncode
     args['speech_intervals'] = json.loads(args.pop('intervals').read_text())
+    sfx_path = args.pop('sfx_cues')
+    args['sfx_cues'] = json.loads(sfx_path.read_text()) if sfx_path else None
     print(json.dumps(mix(**args), ensure_ascii=False, indent=2))
     return 0
 

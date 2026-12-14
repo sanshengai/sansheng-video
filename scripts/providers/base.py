@@ -121,6 +121,25 @@ def http_get_json(
     return data
 
 
+def probe_has_audio(media_path: Path) -> bool:
+    """Return True if ffprobe detects any audio stream in media_path."""
+    proc = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-select_streams", "a",
+            "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(media_path),
+        ],
+        capture_output=True, text=True, timeout=15,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffprobe audio check failed on {media_path}: {proc.stderr[-200:]}")
+    return bool(proc.stdout.strip())
+
+
+def strip_exclusion_flags(query: str) -> str:
+    """Strip standalone `-term` exclusion flags while preserving hyphenated proper nouns like `Apollo-11`."""
+    return re.sub(r"\s+", " ", re.sub(r"(?:^|\s)-\w+", " ", str(query or ""))).strip()
+
+
 def fetch_http_range_video_slice(
     url: str,
     out_path: Path,

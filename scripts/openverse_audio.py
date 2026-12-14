@@ -104,13 +104,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cache', default=str(Path.home() / '.cache' / 'sansheng-video' / 'openverse'))
     sub = parser.add_subparsers(dest='command', required=True)
-    find = sub.add_parser('search'); find.add_argument('query'); find.add_argument('--limit', type=int, choices=range(1, 6), default=3); find.add_argument('--out')
+    find = sub.add_parser('search'); find.add_argument('query'); find.add_argument('--limit', type=int, choices=range(1, 6), default=3); find.add_argument('--out'); find.add_argument('--gap-receipt', type=Path, default=None, help='Verify formal audio_resolver gap_receipt before external search')
     get = sub.add_parser('fetch'); get.add_argument('--record', required=True); get.add_argument('--id'); get.add_argument('--output', required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == 'search':
             if not args.query.strip():
                 raise ValueError('query must not be empty')
+            if args.gap_receipt is not None:
+                gr_raw = json.loads(args.gap_receipt.read_text(encoding='utf-8'))
+                gr = gr_raw.get('gap_receipt', gr_raw) if isinstance(gr_raw, dict) else {}
+                if not isinstance(gr, dict) or gr.get('fallback_allowed') is not True:
+                    raise ValueError('gap_receipt does not authorize external fallback (fallback_allowed != true)')
             data = search(args.query, args.limit, args.cache)
             if args.out:
                 write_new(args.out, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode())

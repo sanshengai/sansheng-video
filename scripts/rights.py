@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Neutral direct-pass rights engine (`rights.py`) for hands-free video pipelines.
+"""Honest neutral rights planner & verifier (`rights.py`) — ZERO fabricated verification flags!
 
-Applies Sandy's neutral editorial stance deterministically with ZERO mid-pipeline human pauses:
-- R0/R1/R2: auto-pass (tracking attribution & on-screen obligations).
-- R3 (news/keynotes/historical documentaries/brief commentary film citations):
-  Under default `editorial_policy="auto_neutral"`, automatically enforces neutral guardrails
-  (strip audio `-an`, clamp continuous clip <= 3.8s CN / <= 5.0s Global, single-source <= 12%,
-  attach subtle corner citation badge) and passes directly to assembly.
-- R4 (watermarked stock preview, unknown license, forbidden): hard-rejected so fulfillment swaps source.
+Post-audit v2 architecture:
+1. `plan_shot_rights_requirements(shot, plan)`: pure policy calculation (what mute, duration cap,
+   corner badge, and AI disclosure MUST be physically applied by `conform.py`).
+2. `enforce_plan_rights(plan)`: verifies that required physical operations WERE genuinely executed:
+   - NEVER fabricates `on_screen_verified=True`, `audio_stripped=True`, `ai_disclosure_embedded=True`,
+     or 64-zero `sha256`!
+   - NEVER defaults missing `resolved_modality` to `direct_ai` / `R0`!
+   - Rejects R3 shots whose timeline duration exceeds `5.5s` (CN) / `6.5s` (Global) rather than
+     quietly truncating ledger metadata while EDL still plays 8 seconds!
+   - Preserves true provider `source_kind` (`wikimedia`, `nasa_dvids`, `pixabay`, `archive_org`, etc.).
+   - Validates real R2 audio creator/source_page/sha256 (no `"LocalLibrary"` placeholder pass!).
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -22,7 +27,65 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import production_plan as pp
+from providers.base import probe_has_audio
 import source_ledger as sl
+
+
+def _real_sha256(path_str: str | None) -> str:
+    if not path_str:
+        return ""
+    p = Path(path_str)
+    if not p.is_file():
+        return ""
+    h = hashlib.sha256()
+    with p.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def plan_shot_rights_requirements(shot: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+    """Pure policy calculation: what physical treatments conform.py MUST apply to this shot."""
+    ff = shot.get("fulfillment") or {}
+    mod = str(ff.get("resolved_modality") or "")
+    rtier = str(ff.get("rights_tier") or "")
+    region = str(plan.get("region") or "cn")
+    r3_cap_s = sl.R3_MAX_CONTINUOUS_CN_S if region == "cn" else sl.R3_MAX_CONTINUOUS_GLOBAL_S
+    speech_quote = bool(shot.get("speech_quote") or (shot.get("constraints") or {}).get("speech_quote", False))
+    is_ai = mod in ("direct_ai", "fallback_ai", "ai_generated", "still_image_kenburns")
+
+    badge_text = str(ff.get("on_screen_text") or "").strip()
+    if rtier == "R3" and not badge_text:
+        creator = str(ff.get("creator") or ff.get("provider") or "公开报道").strip()
+        badge_text = f"资料画面：{creator}"
+    elif shot.get("truth_mode") == "exact" and is_ai:
+        badge_text = str(ff.get("depiction_label") or "AI画面示意").strip()
+
+    ai_note = f"AI-Generated-Content: {mod} ({plan.get('project', '')}/{shot.get('id', '')})" if is_ai else ""
+    must_strip = (not speech_quote) if rtier == "R3" else (str(shot.get("sound_mode") or "supplement") != "source")
+
+    return {
+        "is_ai": is_ai,
+        "speech_quote": speech_quote,
+        "must_strip_audio": must_strip,
+        "max_duration_s": (4.0 if speech_quote else r3_cap_s) if rtier == "R3" else None,
+        "required_badge_text": badge_text,
+        "required_ai_disclosure_note": ai_note,
+    }
+
+
+def _resolve_true_source_kind(mod: str, rtier: str, provider: str) -> str:
+    if mod in ("direct_ai", "fallback_ai", "ai_generated"):
+        return "ai_generated"
+    if mod == "still_image_kenburns":
+        return "still_image"
+    if mod == "code_motion":
+        return "code_motion"
+    if provider:
+        return provider
+    if rtier == "R3":
+        return "editorial_clip"
+    return "local_media"
 
 
 def enforce_plan_rights(
@@ -30,75 +93,116 @@ def enforce_plan_rights(
     *,
     out_ledger_path: Path | None = None,
     out_attribution_path: Path | None = None,
+    verify_disk_media: bool = True,
 ) -> dict[str, Any]:
-    """Audit & auto-apply neutral R3 guardrails across a fulfilled production plan, outputting source-ledger.json."""
+    """Verify rights & physical compliance across a fulfilled+conformed plan and emit source-ledger.json."""
     clk = pp.clock_from_plan(plan)
     total_s = clk.frames_to_seconds(int(plan["clock"]["duration_frames"]))
     policy = str(plan.get("editorial_policy") or "auto_neutral")
     region = str(plan.get("region") or "cn")
-    r3_cap_s = 3.8 if region == "cn" else 5.0
+    auto = plan.get("automation") if isinstance(plan.get("automation"), dict) else {}
+    allow_sa = bool(auto.get("allow_share_alike", False))
 
     entries: list[dict[str, Any]] = []
-    adjustments: list[dict[str, Any]] = []
     blocked_shots: list[dict[str, Any]] = []
 
     for sh in plan.get("shots") or []:
         sid = sh["id"]
-        ff = sh.setdefault("fulfillment", {})
-        mod = str(ff.get("resolved_modality") or "direct_ai")
-        dur_s = round(clk.frames_to_seconds(sh["range"][1] - sh["range"][0]), 3)
-        rtier = str(ff.get("rights_tier") or ("R0" if mod in ("direct_ai", "fallback_ai", "code_motion") else "R4"))
-        sha = str(ff.get("sha256") or ("0" * 64))
+        ff = sh.get("fulfillment") or {}
+        mod = str(ff.get("resolved_modality") or "").strip()
+        if not mod:
+            blocked_shots.append({"shot_id": sid, "code": "MISSING_RESOLVED_MODALITY", "reason": "fulfillment.resolved_modality is required"})
+            continue
 
+        rtier = str(ff.get("rights_tier") or "").strip()
+        if not rtier:
+            blocked_shots.append({"shot_id": sid, "code": "MISSING_RIGHTS_TIER", "reason": "fulfillment.rights_tier must be explicitly declared"})
+            continue
         if rtier == "R4":
             blocked_shots.append({"shot_id": sid, "code": "R4_HARD_BLOCK", "reason": "unknown_or_forbidden_rights"})
             continue
 
+        media_file = ff.get("conformed_file") or ff.get("local_file")
+        sha = str(ff.get("sha256") or "").strip()
+        shot_bad = False
+        if sha == sl.PLACEHOLDER_SHA256:
+            blocked_shots.append({"shot_id": sid, "code": "MISSING_OR_PLACEHOLDER_SHA256", "reason": "placeholder all-zero sha256 rejected"})
+            shot_bad = True
+        elif verify_disk_media and media_file and Path(media_file).is_file():
+            disk_sha = _real_sha256(media_file)
+            if not sha:
+                sha = disk_sha
+            elif sha != disk_sha:
+                blocked_shots.append({"shot_id": sid, "code": "SHA256_MISMATCH", "reason": f"declared sha256 {sha[:12]} != disk {disk_sha[:12]}"})
+                shot_bad = True
+        if not sha:
+            blocked_shots.append({"shot_id": sid, "code": "MISSING_OR_PLACEHOLDER_SHA256", "reason": "real file sha256 required"})
+            shot_bad = True
+
+        dur_s = round(clk.frames_to_seconds(sh["range"][1] - sh["range"][0]), 3)
+        req = plan_shot_rights_requirements(sh, plan)
+        speech_quote = req["speech_quote"]
+        is_ai = req["is_ai"]
+
+        # Verify physical audio strip on disk if available, otherwise rely on explicit verified boolean (NEVER fabricate True!)
+        audio_stripped = bool(ff.get("audio_stripped_verified", ff.get("audio_stripped", False)))
+        if verify_disk_media and media_file and Path(media_file).is_file():
+            try:
+                audio_stripped = not probe_has_audio(Path(media_file))
+            except Exception:
+                pass
+
         if rtier == "R3":
             if policy == "strict_cleared":
                 blocked_shots.append({"shot_id": sid, "code": "R3_STRICT_POLICY_BLOCK", "reason": "strict_cleared"})
-                continue
-            # Auto-apply deterministic neutral R3 guardrails (direct pass, zero manual interruption!)
-            speech_quote = bool((sh.get("constraints") or {}).get("speech_quote", False))
-            if not speech_quote:
-                ff["audio_stripped"] = True
-            cap_s = 4.0 if speech_quote else r3_cap_s
-            sin = float(ff.get("source_in_s") or 0.0)
-            sout = float(ff.get("source_out_s") or (sin + dur_s))
-            if (sout - sin) > cap_s:
-                sout = round(sin + cap_s, 3)
-                ff["source_out_s"] = sout
-                adjustments.append({"shot_id": sid, "action": "clamped_r3_duration", "max_s": cap_s})
-            if not str(ff.get("on_screen_text") or "").strip():
-                creator = ff.get("creator") or "公开报道"
-                ff["on_screen_text"] = f"资料画面：{creator}"
-                adjustments.append({"shot_id": sid, "action": "added_r3_badge", "text": ff["on_screen_text"]})
-            ff["on_screen_verified"] = True
+                shot_bad = True
+            cap_s = req["max_duration_s"] or (sl.R3_MAX_CONTINUOUS_CN_S if region == "cn" else sl.R3_MAX_CONTINUOUS_GLOBAL_S)
+            if dur_s > cap_s + 0.05:
+                blocked_shots.append({
+                    "shot_id": sid,
+                    "code": "R3_DURATION_EXCEEDS_CAP",
+                    "reason": f"Shot duration {dur_s:.2f}s exceeds R3 cap {cap_s:.1f}s ({region}); split shot or replace source",
+                })
+                shot_bad = True
+            if not speech_quote and not audio_stripped:
+                blocked_shots.append({
+                    "shot_id": sid,
+                    "code": "R3_AUDIO_NOT_STRIPPED",
+                    "reason": "R3 clip still carries audio stream (run conform.py with strip_audio=True first)",
+                })
+                shot_bad = True
+            if not str(ff.get("on_screen_text") or "").strip() or not bool(ff.get("on_screen_verified", False)):
+                blocked_shots.append({
+                    "shot_id": sid,
+                    "code": "R3_UNVERIFIED_ON_SCREEN_BADGE",
+                    "reason": "R3 clip requires physically rendered corner citation badge (run conform.py --badge first)",
+                })
+                shot_bad = True
 
-        is_ai = mod in ("direct_ai", "fallback_ai", "ai_generated")
-        if is_ai:
-            ff["ai_disclosure_embedded"] = True
+        if shot_bad:
+            continue
 
-        src_kind = (
-            "generated" if is_ai else
-            ("code" if mod == "code_motion" else
-             ("editorial_clip" if rtier == "R3" else "archive_org"))
-        )
-        sin = float(ff.get("source_in_s") or 0.0)
-        sout = float(ff.get("source_out_s") or (sin + dur_s))
+        sin = float(ff.get("conformed_in_s", ff.get("source_in_s", 0.0)))
+        sout = round(sin + dur_s, 3)
+        src_kind = _resolve_true_source_kind(mod, rtier, str(ff.get("provider") or ""))
+        lic_id = str(ff.get("license_id") or ("SelfGenerated" if is_ai else ("SelfRendered" if mod == "code_motion" else ""))).strip()
+        if not lic_id:
+            blocked_shots.append({"shot_id": sid, "code": "MISSING_LICENSE_ID", "reason": "license_id required"})
+            continue
+
         entries.append({
             "asset_id": f"shot-{sid}",
             "media_kind": "video",
             "source_kind": src_kind,
             "rights_tier": rtier,
-            "license_id": str(ff.get("license_id") or ("SelfGenerated" if is_ai else "LocalAsset")),
+            "license_id": lic_id,
             "source_page": str(ff.get("source_page") or ""),
             "creator": str(ff.get("creator") or ""),
             "title": str(ff.get("title") or sh.get("brief", "")[:60]),
             "file_sha256": sha,
-            "used_intervals_s": [[round(sin, 3), round(max(sin + 0.1, sout), 3)]],
-            "audio_stripped": bool(ff.get("audio_stripped", True)),
-            "speech_quote": bool((sh.get("constraints") or {}).get("speech_quote", False)),
+            "used_intervals_s": [[round(sin, 3), sout]],
+            "audio_stripped": audio_stripped,
+            "speech_quote": speech_quote,
             "attribution_required": rtier in ("R2", "R3"),
             "attribution_placement": "on_screen" if rtier == "R3" else ("credits" if rtier == "R2" else "none"),
             "on_screen_text": str(ff.get("on_screen_text") or ""),
@@ -107,32 +211,45 @@ def enforce_plan_rights(
             "ai_disclosure_embedded": bool(ff.get("ai_disclosure_embedded", False)),
         })
 
-    # Include resolved local audio cues in the same unified ledger
-    for cue in plan.get("audio_cues") or []:
+    # Include resolved local audio cues — NEVER invent R0 / zero-hash / fake creator!
+    for idx, cue in enumerate(plan.get("audio_cues") or []):
         sel = cue.get("resolved")
-        if not isinstance(sel, dict):
+        if sel is None:
+            continue
+        if not isinstance(sel, dict) or not sel:
+            blocked_shots.append({"audio_cue": cue.get("id") or idx, "code": "EMPTY_AUDIO_RESOLVED", "reason": "resolved audio cue cannot be empty"})
+            continue
+        asha = str(sel.get("sha256") or "").strip()
+        if verify_disk_media and sel.get("file_path") and Path(sel["file_path"]).is_file():
+            asha = asha or _real_sha256(sel["file_path"])
+        if not asha or asha == sl.PLACEHOLDER_SHA256:
+            blocked_shots.append({"audio_cue": cue.get("id") or idx, "code": "MISSING_AUDIO_SHA256", "reason": "audio cue missing real sha256"})
+            continue
+        artier = str(sel.get("rights_tier") or "").strip()
+        if not artier:
+            blocked_shots.append({"audio_cue": cue.get("id") or idx, "code": "MISSING_AUDIO_RIGHTS_TIER", "reason": "audio cue missing rights_tier"})
             continue
         entries.append({
             "asset_id": f"audio-{cue.get('id', sel.get('asset_id'))}",
             "media_kind": "audio",
             "source_kind": "local_audio",
-            "rights_tier": str(sel.get("rights_tier") or "R0"),
-            "license_id": str(sel.get("license_id") or "LocalCore"),
-            "source_page": str(sel.get("source_page") or "local-library"),
-            "creator": str(sel.get("creator") or "LocalLibrary"),
-            "title": str(sel.get("title") or sel.get("asset_id")),
-            "file_sha256": str(sel.get("sha256") or ("0" * 64)),
-            "attribution_required": bool(sel.get("attribution_required", False)),
-            "attribution_placement": str(sel.get("attribution_placement") or "none"),
+            "rights_tier": artier,
+            "license_id": str(sel.get("license_id") or "").strip(),
+            "source_page": str(sel.get("source_page") or "").strip(),
+            "creator": str(sel.get("creator") or "").strip(),
+            "title": str(sel.get("title") or sel.get("asset_id") or ""),
+            "file_sha256": asha,
+            "attribution_required": bool(sel.get("attribution_required", artier == "R2")),
+            "attribution_placement": str(sel.get("attribution_placement") or ("credits" if artier == "R2" else "none")),
             "on_screen_verified": bool(sel.get("on_screen_verified", False)),
             "ai_generated": False,
         })
 
     if blocked_shots:
-        return {"ok": False, "blocked_shots": blocked_shots, "adjustments": adjustments, "ledger": None}
+        return {"ok": False, "blocked_shots": blocked_shots, "errors": blocked_shots, "ledger": None}
 
     ledger = sl.build_ledger(plan["project"], entries, editorial_policy=policy)
-    val = sl.validate_ledger(ledger, total_duration_s=total_s, platform_region=region)
+    val = sl.validate_ledger(ledger, total_duration_s=total_s, platform_region=region, allow_share_alike=allow_sa)
 
     if out_ledger_path is not None and val["ok"]:
         out_ledger_path.parent.mkdir(parents=True, exist_ok=True)
@@ -144,7 +261,6 @@ def enforce_plan_rights(
     return {
         "ok": val["ok"],
         "errors": val["errors"],
-        "adjustments": adjustments,
         "summary": val["summary"],
         "ledger": ledger,
     }

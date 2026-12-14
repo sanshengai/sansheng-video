@@ -6,12 +6,25 @@ import re
 import urllib.parse
 from typing import Any
 
-from .base import DEFAULT_CACHE_DIR, SourcingCandidate, SourceProvider, http_get_json, is_watermarked_url_or_title
+from .base import (
+    DEFAULT_CACHE_DIR,
+    SourcingCandidate,
+    SourceProvider,
+    http_get_json,
+    is_watermarked_url_or_title,
+    strip_exclusion_flags,
+)
 
 WIKI_API = "https://commons.wikimedia.org/w/api.php"
+_NON_PHOTO_RE = re.compile(
+    r"(?:\bmap\s+of\b|\bflag\s+of\b|\bcoat\s+of\s+arms\b|\blogo\b|\bicon\b|\bdiagram\b|"
+    r"\bchart\b|\bposter\b|\bdrawing\b|\bcaricature\b|\bcartoon\b|\bvector\b|\bsvg\b|"
+    r"地图|国旗|徽章|标志|示意图|漫画|海报)",
+    re.I,
+)
 
 
-def _parse_wiki_license(ext: dict[str, Any]) -> tuple[str, str, str, bool]:
+def _parse_wiki_license(ext: dict[str, Any], *, allow_share_alike: bool = False) -> tuple[str, str, str, bool]:
     short = str(((ext.get("LicenseShortName") or {}).get("value")) or "").strip()
     lurl = str(((ext.get("LicenseUrl") or {}).get("value")) or "").strip()
     low = f"{short} {lurl}".lower()
@@ -21,8 +34,8 @@ def _parse_wiki_license(ext: dict[str, Any]) -> tuple[str, str, str, bool]:
         if "nc" in low or "nd" in low:
             return (short or "CC-NC/ND", lurl, "R4", True)
         if "sa" in low:
-            # ShareAlike kept at R2 with explicit license tag; strict_cleared commercial users can filter SA
-            return (short or "CC-BY-SA", lurl, "R2", True)
+            # Consistent with commercial policy: SA blocked by default unless explicitly allowed
+            return (short or "CC-BY-SA", lurl, "R2" if allow_share_alike else "R4", True)
         return (short or "CC-BY", lurl, "R2", True)
     return (short or "Unknown", lurl, "R4", True)
 
@@ -42,8 +55,10 @@ class WikimediaProvider(SourceProvider):
         limit: int = 5,
         media_kind: str = "video",
         cache_dir: Path | None = DEFAULT_CACHE_DIR,
+        allow_share_alike: bool = False,
+        photos_only: bool = True,
     ) -> list[SourcingCandidate]:
-        q_clean = re.sub(r"-\w+", "", query).strip()
+        q_clean = strip_exclusion_flags(query)
         if not q_clean:
             return []
         ftype = "video" if media_kind == "video" else "bitmap"
@@ -69,8 +84,9 @@ class WikimediaProvider(SourceProvider):
             mime = str(ii.get("mime") or "").lower()
             if media_kind == "video" and not mime.startswith("video/"):
                 continue
-            if media_kind == "image" and not mime.startswith("image/"):
-                continue
+            if media_kind == "image":
+                if not mime.startswith("image/") or "svg" in mime:
+                    continue
             title = str(page.get("title") or "").replace("File:", "")
             dl_url = str(ii.get("url") or "")
             thumb_url = str(ii.get("thumburl") or "")
@@ -81,7 +97,11 @@ class WikimediaProvider(SourceProvider):
             if not dl_url or is_watermarked_url_or_title(desc_url, title):
                 continue
             ext = ii.get("extmetadata") or {}
-            lic_id, lic_url, rtier, attr = _parse_wiki_license(ext)
+            if media_kind == "image" and photos_only:
+                cats = _strip_html(((ext.get("Categories") or {}).get("value")) or "")
+                if _NON_PHOTO_RE.search(f"{title} {cats}"):
+                    continue
+            lic_id, lic_url, rtier, attr = _parse_wiki_license(ext, allow_share_alike=allow_share_alike)
             if rtier == "R4":
                 continue
             artist = _strip_html(((ext.get("Artist") or {}).get("value")) or "Wikimedia Contributor")
