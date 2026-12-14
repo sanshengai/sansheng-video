@@ -776,22 +776,39 @@ def main():
             }
             if unit is not None:
                 ufam = unit_families[s["id"]]
+                aspect_str = str(s.get("aspect") or "16:9")
+                aspect_slug = aspect_str.replace(":", "x")
+                table_dir = Path(args.table).resolve().parent
+                ref_hashes: dict[str, str] = {}
+                for rname in row["refs"]:
+                    rfile = (refs.get(rname) or {}).get("file")
+                    if rfile:
+                        cand = Path(rfile) if Path(rfile).is_absolute() else (table_dir / rfile)
+                        if cand.is_file():
+                            ref_hashes[rname] = unitctl.sha256_file(cand)
+                        else:
+                            ref_hashes[rname] = str(rfile)
                 req_blob = json.dumps({
                     "unit_id": unit["unit_id"],
                     "shot_id": s["id"],
+                    "aspect": aspect_str,
+                    "seconds": s.get("seconds"),
                     "profile": row["profile"],
                     "family": ufam,
+                    "binding_hash": unit["pin"]["binding_hash"],
                     "prompt": row["prompt"],
                     "refs": row["refs"],
+                    "ref_hashes": ref_hashes,
                 }, sort_keys=True, ensure_ascii=False).encode("utf-8")
                 row.update({
                     "schema": "sansheng-video/video-request/v1",
                     "unit_id": unit["unit_id"],
                     "shot_id": s["id"],
-                    "aspect": str(s.get("aspect") or "16:9"),
+                    "aspect": aspect_str,
                     "role": str(s.get("role") or "default"),
                     "family": ufam,
                     "binding_hash": unit["pin"]["binding_hash"],
+                    "expected_output": f"raw/{s['id']}/{aspect_slug}/a01/video.mp4",
                     "request_hash": "sha256:" + hashlib.sha256(req_blob).hexdigest()[:24],
                 })
             manifest_rows.append(row)

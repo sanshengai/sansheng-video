@@ -184,6 +184,8 @@ def pin_unit(
     pinned_by: str = "unitctl",
     approved_by: str | None = None,
     edition_id: str = "main",
+    continuity_group: str | None = None,
+    expected_shots: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     if mode not in ("exclusive", "role-partitioned"):
         raise ValueError(f"Invalid pin mode: {mode!r}")
@@ -227,6 +229,13 @@ def pin_unit(
         "legacy_unverified": False,
         "repins": [],
     }
+    if continuity_group:
+        unit["continuity_group"] = str(continuity_group).strip()
+    if expected_shots is not None:
+        unit["expected_shots"] = [
+            {"shot_id": str(s.get("shot_id") or s.get("id") or "").strip(), "aspect": str(s.get("aspect") or "16:9").strip()}
+            for s in expected_shots
+        ]
     save_unit(unit_dir, unit)
     return unit
 
@@ -315,20 +324,34 @@ def _fingerprint_matches_family(
     render: dict[str, Any],
     family: str,
     capabilities: dict[str, dict[str, Any]],
-) -> tuple[bool, str]:
+) -> tuple[bool, str, bool]:
     cap = capabilities.get(family)
     if not cap:
-        return True, ""
+        return True, "", False
     exp_sr = cap.get("audio_sr")
     actual_sr = render.get("audio_sr")
     # Detect forged receipt: e.g., 32kHz H3 clip disguised as 48kHz Flow
     if exp_sr is not None and actual_sr is not None and int(actual_sr) != int(exp_sr):
-        return False, f"audio_sr_mismatch(expected={exp_sr}, actual={actual_sr} for family={family})"
+        return False, f"audio_sr_mismatch(expected={exp_sr}, actual={actual_sr} for family={family})", True
     exp_fps = cap.get("fps")
     actual_fps = render.get("fps")
     if exp_fps is not None and actual_fps is not None and abs(float(actual_fps) - float(exp_fps)) > 2.5:
-        return False, f"fps_mismatch(expected={exp_fps}, actual={actual_fps} for family={family})"
-    return True, ""
+        return False, f"fps_mismatch(expected={exp_fps}, actual={actual_fps} for family={family})", True
+    return True, "", True
+
+
+def _load_dispatch_rows(dispatch_manifest: Path | list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    if dispatch_manifest is None:
+        return None
+    if isinstance(dispatch_manifest, list):
+        return dispatch_manifest
+    p = Path(dispatch_manifest)
+    data = json.loads(p.read_text(encoding="utf-8"))
+    if isinstance(data, dict) and isinstance(data.get("shots"), list):
+        return data["shots"]
+    if isinstance(data, list):
+        return data
+    raise ValueError(f"Unsupported dispatch manifest structure: {p}")
 
 
 def _quarantine(unit_dir: Path, video_path: Path, receipt: dict[str, Any], errors: list[str]) -> Path:
@@ -363,11 +386,13 @@ def admit_clip(
     capabilities: dict[str, dict[str, Any]] | None = None,
     probe_fn: Callable[[Path], dict[str, Any] | None] = ffprobe_render,
     verify_token_fn: Callable[[str, int], bool] | None = None,
+    dispatch_manifest: Path | list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Validate and immutably admit a generated clip + provenance receipt into unit raw/."""
     caps = {**DEFAULT_FAMILY_CAPABILITIES, **(capabilities or {})}
     unit = load_unit(unit_dir)
     errors: list[str] = []
+    fingerprint_verified = False
 
     req_keys = ("schema", "unit_id", "shot_id", "aspect", "attempt_id", "request_hash", "backend", "model", "family", "sha256")
     for k in req_keys:
@@ -386,6 +411,20 @@ def admit_clip(
     except ValueError as exc:
         errors.append(f"role_invalid:{exc}")
 
+    if dispatch_manifest is not None:
+        rows = _load_dispatch_rows(dispatch_manifest) or []
+        matched = [
+            r for r in rows
+            if str(r.get("shot_id") or r.get("id") or "") == str(receipt.get("shot_id") or "")
+            and str(r.get("aspect") or "16:9") == str(receipt.get("aspect") or "16:9")
+        ]
+        if not matched:
+            errors.append(f"shot_not_in_dispatch_manifest:{receipt.get('shot_id')}:{receipt.get('aspect')}")
+        else:
+            exp_req_hash = matched[0].get("request_hash")
+            if exp_req_hash and receipt.get("request_hash") != exp_req_hash:
+                errors.append(f"request_hash_mismatch(expected={exp_req_hash}, actual={receipt.get('request_hash')})")
+
     if not video_path.is_file():
         errors.append("video_file_missing")
     else:
@@ -396,10 +435,10 @@ def admit_clip(
         if not probed:
             errors.append("video_probe_failed_or_corrupt")
         else:
-            ok_fp, fp_err = _fingerprint_matches_family(probed, str(receipt.get("family") or ""), caps)
+            ok_fp, fp_err, fingerprint_verified = _fingerprint_matches_family(probed, str(receipt.get("family") or ""), caps)
             if not ok_fp:
                 errors.append(fp_err)
-            receipt = {**receipt, "render": probed}
+            receipt = {**receipt, "render": probed, "fingerprint_verified": fingerprint_verified}
 
     if verify_token_fn and receipt.get("instance_alias") and receipt.get("lease_token") is not None:
         if not verify_token_fn(str(receipt["instance_alias"]), int(receipt["lease_token"])):
@@ -477,8 +516,10 @@ def check_unit(
     *,
     capabilities: dict[str, dict[str, Any]] | None = None,
     probe_fn: Callable[[Path], dict[str, Any] | None] = ffprobe_render,
+    expected_shots: list[dict[str, Any]] | None = None,
+    dispatch_manifest: Path | list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Pre-assembly gate: verify all selected clips match unit pin, SHA-256, and ffprobe fingerprint."""
+    """Pre-assembly gate: verify all selected clips match unit pin, SHA-256, fingerprint, and optional full-set completeness."""
     caps = {**DEFAULT_FAMILY_CAPABILITIES, **(capabilities or {})}
     unit = load_unit(unit_dir)
     sel_path = Path(unit_dir) / "selections" / "selection.json"
@@ -494,6 +535,37 @@ def check_unit(
     sels = (json.loads(sel_path.read_text(encoding="utf-8")) or {}).get("selections") or {}
     if not sels:
         return {"ok": False, "errors": [{"code": "empty_selection", "message": "No clips selected"}], "warnings": warnings}
+
+    expected_rows = expected_shots
+    if expected_rows is None and dispatch_manifest is not None:
+        expected_rows = _load_dispatch_rows(dispatch_manifest)
+    if expected_rows is None and isinstance(unit.get("expected_shots"), list):
+        expected_rows = unit["expected_shots"]
+
+    if expected_rows is not None:
+        if not expected_rows:
+            errors.append({"code": "empty_expected_shots", "message": "Expected shot list is empty"})
+        else:
+            exp_pairs = {
+                (str(r.get("shot_id") or r.get("id") or "").strip(), str(r.get("aspect") or "16:9").strip())
+                for r in expected_rows
+            }
+            act_pairs = {
+                (str(e.get("shot_id") or "").strip(), str(e.get("aspect") or "16:9").strip())
+                for e in sels.values()
+            }
+            for sid, asp in sorted(exp_pairs - act_pairs):
+                errors.append({
+                    "key": f"{sid}:{asp.replace(':', 'x')}",
+                    "code": "missing_expected_shot",
+                    "message": f"Expected shot {sid} ({asp}) is missing from selections/selection.json",
+                })
+            for sid, asp in sorted(act_pairs - exp_pairs):
+                errors.append({
+                    "key": f"{sid}:{asp.replace(':', 'x')}",
+                    "code": "unexpected_selected_shot",
+                    "message": f"Selected shot {sid} ({asp}) is not in expected shot set",
+                })
 
     checked = 0
     for key, entry in sels.items():
@@ -523,10 +595,12 @@ def check_unit(
         if not probed:
             errors.append({"key": key, "code": "video_unreadable"})
             continue
-        ok_fp, fp_err = _fingerprint_matches_family(probed, exp_fam, caps)
+        ok_fp, fp_err, fp_ver = _fingerprint_matches_family(probed, exp_fam, caps)
         if not ok_fp:
             errors.append({"key": key, "code": "fingerprint_mismatch", "message": fp_err})
             continue
+        if not fp_ver:
+            warnings.append(f"{key}: family '{exp_fam}' has no declared fingerprint capability; unverified")
         checked += 1
 
     return {"ok": len(errors) == 0, "checked_clips": checked, "errors": errors, "warnings": warnings}
@@ -629,6 +703,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_adm.add_argument("unit_dir")
     p_adm.add_argument("video_mp4")
     p_adm.add_argument("receipt_json")
+    p_adm.add_argument("--dispatch-manifest", default=None, help="Optional dispatch.json to verify request_hash binding")
+    p_adm.add_argument("--fleet-ledger", default=None, help="Optional fleet SQLite ledger path to verify lease fencing token")
 
     p_sel = sub.add_parser("select", help="Select an admitted attempt for assembly")
     p_sel.add_argument("unit_dir")
@@ -638,6 +714,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_chk = sub.add_parser("check", help="Gate 3: pre-assembly provenance & fingerprint verification")
     p_chk.add_argument("unit_dir")
+    p_chk.add_argument("--dispatch-manifest", default=None, help="Optional dispatch.json to enforce complete shot-set selection")
 
     p_rep = sub.add_parser("repin", help="Change unit pin (requires approval + restart if clips exist)")
     p_rep.add_argument("unit_dir")
@@ -667,7 +744,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res["ok"] else 1
     if args.cmd == "admit":
         rc = json.loads(Path(args.receipt_json).read_text(encoding="utf-8"))
-        res = admit_clip(udir, Path(args.video_mp4), rc)
+        verify_fn = None
+        if args.fleet_ledger:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import fleet_lease
+            ledger = fleet_lease.LeaseLedger(Path(args.fleet_ledger))
+            verify_fn = ledger.verify_fencing_token
+        res = admit_clip(
+            udir,
+            Path(args.video_mp4),
+            rc,
+            verify_token_fn=verify_fn,
+            dispatch_manifest=Path(args.dispatch_manifest) if args.dispatch_manifest else None,
+        )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     if args.cmd == "select":
@@ -675,7 +764,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     if args.cmd == "check":
-        res = check_unit(udir)
+        res = check_unit(
+            udir,
+            dispatch_manifest=Path(args.dispatch_manifest) if args.dispatch_manifest else None,
+        )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
     if args.cmd == "repin":

@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sansheng-video/production-plan/v1",
+  "title": "Unified Integer-Frame Hybrid Production Plan IR",
+  "type": "object",
+  "required": ["schema", "project", "clock", "canvas", "shots"],
+  "properties": {
+    "schema": { "const": "sansheng-video/production-plan/v1" },
+    "project": { "type": "string", "minLength": 1 },
+    "editorial_policy": { "type": "string", "enum": ["auto_neutral", "strict_cleared"], "default": "auto_neutral" },
+    "region": { "type": "string", "enum": ["cn", "global"], "default": "cn" },
+    "continuity_scope": { "type": "string", "enum": ["group", "episode"], "default": "group" },
+    "clock": {
+      "type": "object",
+      "required": ["fps_num", "fps_den", "duration_frames"],
+      "properties": {
+        "fps_num": { "type": "integer", "minimum": 1 },
+        "fps_den": { "type": "integer", "minimum": 1 },
+        "audio_hz": { "type": "integer", "default": 48000 },
+        "duration_frames": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "canvas": {
+      "type": "object",
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 64 },
+        "height": { "type": "integer", "minimum": 64 },
+        "color_space": { "type": "string", "default": "bt709" }
+      }
+    },
+    "shots": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "range", "visual_intent", "truth_mode", "brief"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "range": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "integer", "minimum": 0 }
+          },
+          "visual_intent": { "type": "string", "enum": ["evidence", "context", "explain", "drama", "metaphor", "bridge"] },
+          "truth_mode": { "type": "string", "enum": ["exact", "representative", "illustrative", "fictional"] },
+          "brief": { "type": "string", "minLength": 1 },
+          "entity": { "type": ["string", "null"] },
+          "era": { "type": ["string", "null"] },
+          "location": { "type": ["string", "null"] },
+          "category": { "type": "string" },
+          "continuity_group": { "type": "string", "default": "default" },
+          "character_locked": { "type": "boolean", "default": false },
+          "sound_mode": { "type": "string", "enum": ["source", "supplement", "quiet"], "default": "supplement" },
+          "transition_out": {
+            "type": "object",
+            "properties": {
+              "kind": { "type": "string", "enum": ["cut", "action_cut", "dip", "dissolve", "wipe"], "default": "cut" },
+              "frames": { "type": "integer", "minimum": 0, "default": 0 }
+            }
+          },
+          "overlay": { "type": ["object", "null"] },
+          "constraints": { "type": "object" },
+          "fulfillment": { "type": "object" }
+        }
+      }
+    },
+    "audio_cues": { "type": "array", "items": { "type": "object" } }
+  }
+}

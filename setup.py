@@ -129,6 +129,36 @@ def check_fleet(profile_dir=None) -> dict:
     }
 
 
+def _read_skill_version() -> str:
+    try:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import provenance
+        ver = provenance.read_skill_version(ROOT).get("version")
+        if ver:
+            return str(ver)
+    except Exception:
+        pass
+    return "unknown"
+
+
+def _detect_hw_encoders() -> dict[str, bool]:
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return {"h264_videotoolbox": False, "hevc_videotoolbox": False}
+    try:
+        proc = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-encoders"],
+            capture_output=True, text=True, timeout=5,
+        )
+        out = proc.stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    return {
+        "h264_videotoolbox": "h264_videotoolbox" in out,
+        "hevc_videotoolbox": "hevc_videotoolbox" in out,
+    }
+
+
 def capabilities(profile_dir=None) -> dict:
     """Return ONLY a public-safe capability summary (never raw private paths, emails, IPs, or ports)."""
     loaded = None
@@ -147,13 +177,29 @@ def capabilities(profile_dir=None) -> dict:
             "ready": bool(fc.get("ok")),
             "families": fc.get("families", []),
         }
+    media_cfg = cfg.get("media_library") if isinstance(cfg.get("media_library"), dict) else {}
+    tools_present = {name: bool(shutil.which(name)) for name in ("node", "ffmpeg", "ffprobe", "yt-dlp", "uv")}
     return {
         "skill": "sansheng-video",
-        "version": "4.0.0",
+        "version": _read_skill_version(),
         "has_profile": loaded is not None,
         "brand_name": (cfg.get("brand") or {}).get("name") if loaded else None,
         "delivery_platforms": platforms,
-        "tools_present": {name: bool(shutil.which(name)) for name in ("node", "ffmpeg", "ffprobe")},
+        "tools_present": tools_present,
+        "hw_encoders": _detect_hw_encoders(),
+        "sourcing": {
+            "zero_key_providers": ["archive_org", "wikimedia", "nasa_dvids", "ytdlp_editorial"],
+            "ytdlp_ready": tools_present["yt-dlp"],
+            "optional_key_providers": {
+                "pexels": bool(os.environ.get("PEXELS_API_KEY")),
+                "pixabay": bool(os.environ.get("PIXABAY_API_KEY")),
+                "coverr": bool(os.environ.get("COVERR_API_KEY")),
+            },
+        },
+        "audio_library": {
+            "configured": bool(media_cfg.get("root")),
+            "has_tool": bool(media_cfg.get("tool")),
+        },
         "fleet": fleet_info,
     }
 

@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Sparse Alpha overlay renderer & FFmpeg compositor (`render_overlay.py`).
+
+Composites local timed overlays (corner source citations, chapter pills, stat callouts,
+or pre-rendered HyperFrames WebM/ProRes Alpha clips) onto base real/AI video ONLY during
+their active `[start_s, end_s]` intervals — avoiding full-video browser re-renders.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+from typing import Any
+
+
+def _load_font(size: int):
+    from PIL import ImageFont
+    for cand in (
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ):
+        if Path(cand).is_file():
+            try:
+                return ImageFont.truetype(cand, size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def render_card_png(spec: dict[str, Any], out_png: Path, *, canvas_w: int = 1920, canvas_h: int = 1080) -> tuple[Path, str, str]:
+    """Render a crisp transparent RGBA overlay PNG and return (png_path, x_expr, y_expr)."""
+    from PIL import Image, ImageDraw
+
+    template = str(spec.get("template") or "corner_citation")
+    props = spec.get("props") if isinstance(spec.get("props"), dict) else {}
+    text = str(props.get("text") or spec.get("text") or "").strip()
+    subtitle = str(props.get("subtitle") or "").strip()
+    if not text:
+        raise ValueError("Overlay card requires non-empty text")
+
+    if template == "corner_citation":
+        font = _load_font(max(18, int(canvas_h * 0.020)))
+        dummy = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+        d = ImageDraw.Draw(dummy)
+        bb = d.textbbox((0, 0), text, font=font)
+        tw, th = max(1, bb[2] - bb[0]), max(1, bb[3] - bb[1])
+        px, py = 14, 8
+        img = Image.new("RGBA", (tw + px * 2, th + py * 2), (0, 0, 0, 0))
+        d2 = ImageDraw.Draw(img)
+        d2.rounded_rectangle([0, 0, img.width - 1, img.height - 1], radius=8, fill=(14, 18, 22, 148))
+        d2.text((px - bb[0], py - bb[1]), text, font=font, fill=(248, 250, 252, 236))
+        pos = ("W-w-28", "24")
+    elif template == "chapter_card":
+        font_t = _load_font(max(26, int(canvas_h * 0.032)))
+        font_s = _load_font(max(18, int(canvas_h * 0.020)))
+        dummy = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+        d = ImageDraw.Draw(dummy)
+        bt = d.textbbox((0, 0), text, font=font_t)
+        tw, th = max(1, bt[2] - bt[0]), max(1, bt[3] - bt[1])
+        sw, sh = (0, 0)
+        if subtitle:
+            bs = d.textbbox((0, 0), subtitle, font=font_s)
+            sw, sh = max(1, bs[2] - bs[0]), max(1, bs[3] - bs[1])
+        w = max(tw, sw) + 56
+        h = th + (sh + 10 if subtitle else 0) + 32
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        d2 = ImageDraw.Draw(img)
+        d2.rounded_rectangle([0, 0, w - 1, h - 1], radius=12, fill=(14, 22, 20, 205))
+        d2.rectangle([0, 12, 6, h - 12], fill=(14, 146, 111, 255))
+        d2.text((24 - bt[0], 14 - bt[1]), text, font=font_t, fill=(255, 255, 255, 245))
+        if subtitle:
+            bs = d2.textbbox((0, 0), subtitle, font=font_s)
+            d2.text((24 - bs[0], 22 + th - bs[1]), subtitle, font=font_s, fill=(210, 230, 224, 230))
+        pos = ("48", "H-h-120")
+    else:  # stat_callout / generic pill
+        font = _load_font(max(24, int(canvas_h * 0.028)))
+        dummy = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+        d = ImageDraw.Draw(dummy)
+        bb = d.textbbox((0, 0), text, font=font)
+        tw, th = max(1, bb[2] - bb[0]), max(1, bb[3] - bb[1])
+        img = Image.new("RGBA", (tw + 44, th + 24), (0, 0, 0, 0))
+        d2 = ImageDraw.Draw(img)
+        d2.rounded_rectangle([0, 0, img.width - 1, img.height - 1], radius=10, fill=(14, 146, 111, 224))
+        d2.text((22 - bb[0], 12 - bb[1]), text, font=font, fill=(255, 255, 255, 250))
+        pos = ("(W-w)/2", "H-h-140")
+
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out_png)
+    return out_png, pos[0], pos[1]
+
+
+def apply_sparse_overlays(
+    base_video: Path,
+    overlays: list[dict[str, Any]],
+    output: Path,
+    *,
+    width: int = 1920,
+    height: int = 1080,
+    hw_encode: bool = False,
+) -> dict[str, Any]:
+    """Composite one or more timed overlays onto base_video in a single FFmpeg pass."""
+    base_video = Path(base_video).resolve()
+    output = Path(output).resolve()
+    if not base_video.is_file():
+        raise FileNotFoundError(f"Base video not found: {base_video}")
+    if not overlays:
+        raise ValueError("overlays list cannot be empty")
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as tmpd:
+        cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(base_video)]
+        filters: list[str] = []
+        cur = "0:v"
+        applied = 0
+
+        for idx, ov in enumerate(overlays):
+            t0 = float(ov.get("timeline_start", 0.0))
+            t1 = float(ov.get("timeline_end", 0.0))
+            if t1 <= t0:
+                raise ValueError(f"Overlay #{idx} has invalid window [{t0}, {t1}]")
+            spec = ov.get("spec") if isinstance(ov.get("spec"), dict) else ov
+            alpha_file = spec.get("alpha_video")
+            inp_idx = idx + 1
+
+            if alpha_file:
+                apath = Path(alpha_file).resolve()
+                if not apath.is_file():
+                    raise FileNotFoundError(f"Alpha overlay video missing: {apath}")
+                cmd.extend(["-itsoffset", f"{t0:.3f}", "-i", str(apath)])
+                x_expr, y_expr = str(spec.get("x", "0")), str(spec.get("y", "0"))
+                nxt = f"v{idx}"
+                filters.append(
+                    f"[{cur}][{inp_idx}:v]overlay=x={x_expr}:y={y_expr}:"
+                    f"enable='between(t,{t0:.3f},{t1:.3f})':eof_action=pass:format=auto[{nxt}]"
+                )
+            else:
+                png_path, x_expr, y_expr = render_card_png(spec, Path(tmpd) / f"ovl_{idx}.png", canvas_w=width, canvas_h=height)
+                cmd.extend(["-i", str(png_path)])
+                nxt = f"v{idx}"
+                filters.append(
+                    f"[{cur}][{inp_idx}:v]overlay=x={x_expr}:y={y_expr}:"
+                    f"enable='between(t,{t0:.3f},{t1:.3f})':format=auto[{nxt}]"
+                )
+            cur = nxt
+            applied += 1
+
+        filters.append(f"[{cur}]format=yuv420p[vfinal]")
+        cmd.extend(["-filter_complex", ";".join(filters), "-map", "[vfinal]", "-map", "0:a?"])
+        vcodec = "h264_videotoolbox" if hw_encode else "libx264"
+        cmd.extend(["-c:v", vcodec])
+        if not hw_encode:
+            cmd.extend(["-preset", "medium", "-crf", "19"])
+        cmd.extend(["-c:a", "copy", "-movflags", "+faststart", str(output)])
+
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if proc.returncode != 0 or not output.is_file():
+            raise RuntimeError(f"Overlay composite failed: {proc.stderr[-350:]}")
+
+    return {"ok": True, "output": str(output), "overlays_applied": applied}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("video", type=Path)
+    ap.add_argument("--overlays-json", required=True, type=Path)
+    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--width", type=int, default=1920)
+    ap.add_argument("--height", type=int, default=1080)
+    ap.add_argument("--hw-encode", action="store_true")
+    args = ap.parse_args(argv)
+    data = json.loads(args.overlays_json.read_text(encoding="utf-8"))
+    ovls = data.get("overlay_tracks", data) if isinstance(data, dict) else data
+    res = apply_sparse_overlays(args.video, ovls, args.out, width=args.width, height=args.height, hw_encode=args.hw_encode)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -513,6 +513,8 @@ def _main(argv: list) -> int:
                         help=f"head-buffer 帧数，默认 {HEAD_BUFFER_FRAMES}")
     parser.add_argument("--assemble", action="store_true",
                         help="装配模式：total_duration / source 实体文件视为必需（缺则判 fail，不再静默跳过）")
+    parser.add_argument("--grammar", action="store_true",
+                        help="启用 EDL v2 混合媒介语法门禁（禁 AI↔实拍叠化、禁 exact 未标示意 AI、禁 R3 留原音）")
     args = parser.parse_args(argv)
 
     try:
@@ -532,6 +534,14 @@ def _main(argv: list) -> int:
         require_coverage=args.assemble,
         require_source_exists=args.assemble,
     )
+    if args.grammar:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import compile_edl as _ce
+        g = _ce.check_media_grammar(edl)
+        if not g["ok"]:
+            result["passed"] = False
+            result["errors"]["media_grammar"] = [e.get("message", e.get("code", "grammar_error")) for e in g["errors"]]
+            result["summary"] = f"FAILED ({sum(len(v) for v in result['errors'].values())} errors)"
 
     print(f"EDL：{args.edl}")
     n_ran = len(result["errors"])

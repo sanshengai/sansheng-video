@@ -7,7 +7,7 @@ import re
 from package_delivery import digest
 
 
-def export(delivery_path, targets_path, output, *, job_id='video-publish'):
+def export(delivery_path, targets_path, output, *, job_id='video-publish', source_ledger_path=None, region='cn'):
     delivery_path = Path(delivery_path).resolve()
     root = delivery_path.parent
     report = json.loads(delivery_path.read_text(encoding='utf-8'))
@@ -18,6 +18,19 @@ def export(delivery_path, targets_path, output, *, job_id='video-publish'):
         raise ValueError('交付回执缺完整解码证据')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', job_id):
         raise ValueError('非法 job_id')
+    rights_summary = None
+    if source_ledger_path is not None:
+        import source_ledger as sl
+        ledger_data = json.loads(Path(source_ledger_path).read_text(encoding='utf-8'))
+        val = sl.validate_ledger(
+            ledger_data,
+            total_duration_s=report.get('technical', {}).get('duration_seconds'),
+            platform_region=region,
+        )
+        if not val['ok']:
+            codes = ', '.join(e.get('code', '?') for e in val['errors'])
+            raise ValueError(f'来源权利账本未通过门禁：{codes}')
+        rights_summary = val['summary']
     assets = []
     entries = [('video','video',report.get('video'),{}), ('cover','image',report.get('poster'),{})]
     subtitles = report.get('subtitles', [])
@@ -56,6 +69,9 @@ def export(delivery_path, targets_path, output, *, job_id='video-publish'):
     manifest = dict(schema_version=1,job_id=job_id,producer='sansheng-video',content_status='final',source_root=str(root),
                     documents=[dict(id='delivery-receipt',path=delivery_path.name,format='text',sha256=digest(delivery_path))],
                     assets=assets,media_slots=[],targets=targets)
+    if rights_summary is not None:
+        manifest['rights_summary'] = rights_summary
+        manifest['ai_disclosure_required'] = bool(rights_summary.get('ai_disclosure_required'))
     path = Path(output).resolve()
     value = json.dumps(manifest,ensure_ascii=False,indent=2)+'\n'
     if path.exists() and path.read_text(encoding='utf-8') != value:
@@ -71,9 +87,18 @@ def main():
     parser.add_argument('--targets', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--job-id', default='video-publish')
+    parser.add_argument('--source-ledger', default=None)
+    parser.add_argument('--region', choices=('cn', 'global'), default='cn')
     args = parser.parse_args()
     try:
-        path = export(args.delivery,args.targets,args.output,job_id=args.job_id)
+        path = export(
+            args.delivery,
+            args.targets,
+            args.output,
+            job_id=args.job_id,
+            source_ledger_path=args.source_ledger,
+            region=args.region,
+        )
         print(json.dumps(dict(ok=True,manifest=str(path)),ensure_ascii=False))
         return 0
     except (ValueError,KeyError,TypeError,OSError) as exc:

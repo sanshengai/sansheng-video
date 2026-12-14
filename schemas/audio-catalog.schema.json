@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sansheng-video/audio-catalog/v3",
+  "title": "Compact Orthogonal Local Audio Catalog (UCS-Lite v3)",
+  "type": "object",
+  "required": ["schema", "assets"],
+  "properties": {
+    "schema": { "const": "sansheng-video/audio-catalog/v3" },
+    "generated_at": { "type": "string" },
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "asset_id", "kind", "class_id", "tier", "mood", "energy",
+          "dialogue_fit", "texture", "sync_policy", "rights_tier",
+          "duration_ms", "file_path", "sha256"
+        ],
+        "properties": {
+          "asset_id": { "type": "string", "minLength": 1 },
+          "title": { "type": "string" },
+          "kind": { "type": "string", "enum": ["music", "sfx", "ambience"] },
+          "class_id": {
+            "type": "string",
+            "enum": [
+              "BGM_EXPLAIN", "BGM_TECH", "BGM_BIZ_NEWS", "BGM_HISTORY", "BGM_WARM",
+              "BGM_UPBEAT", "BGM_TENSION", "BGM_PROMO", "BGM_REFLECT", "BGM_OUTRO",
+              "SFX_UI", "SFX_SWISH", "SFX_IMPACT", "SFX_BUILD", "SFX_DATA", "SFX_TIME",
+              "SFX_OFFICE", "SFX_MEDIA", "SFX_FOLEY", "AMB_ROOM", "AMB_CITY_NATURE", "SFX_REACTION"
+            ]
+          },
+          "sound_id": { "type": "string" },
+          "tier": { "type": "string", "enum": ["core", "extended", "project_locked", "legacy_archived"] },
+          "project_scope": { "type": "string" },
+          "mood": {
+            "type": "string",
+            "enum": ["calm", "warm", "focused", "upbeat", "playful", "serious", "tense", "mysterious", "epic", "melancholy"]
+          },
+          "energy": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "dialogue_fit": { "type": "string", "enum": ["excellent", "duck_required", "clash_avoid"] },
+          "vocals": { "type": "string", "enum": ["none", "vocalise", "lyrics"], "default": "none" },
+          "texture": {
+            "type": "string",
+            "enum": [
+              "piano", "strings", "acoustic", "synth_pad", "electronic", "orchestral",
+              "ambient", "percussion", "airy", "crisp", "woody", "metallic",
+              "organic", "digital", "mechanical"
+            ]
+          },
+          "sync_policy": { "type": "string", "enum": ["edit_point", "visible_action", "bed"] },
+          "actions": { "type": "array", "items": { "type": "string" } },
+          "scenes": { "type": "array", "items": { "type": "string" } },
+          "signature_cue": { "type": "boolean", "default": false },
+          "rights_tier": { "type": "string", "enum": ["R0", "R1", "R2", "R4"] },
+          "license_id": { "type": "string" },
+          "attribution_required": { "type": "boolean", "default": false },
+          "attribution_placement": { "type": "string", "enum": ["none", "credits", "on_screen"], "default": "none" },
+          "duration_ms": { "type": "integer", "minimum": 1 },
+          "lufs": { "type": "number" },
+          "true_peak_dbtp": { "type": "number" },
+          "vocal_band_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+          "bpm": { "type": ["number", "null"] },
+          "loop_status": { "type": "string", "enum": ["verified_seamless", "crossfade_loopable", "one_shot"] },
+          "loop_window_ms": {
+            "type": ["object", "null"],
+            "properties": {
+              "in_ms": { "type": "integer", "minimum": 0 },
+              "out_ms": { "type": "integer", "minimum": 1 },
+              "xfade_ms": { "type": "integer", "minimum": 50 },
+              "similarity": { "type": "number" }
+            }
+          },
+          "usable_segments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "target_s": { "type": "integer" },
+                "start_s": { "type": "number" },
+                "end_s": { "type": "number" },
+                "rms_swing_db": { "type": "number" },
+                "vocal_band_ratio": { "type": "number" }
+              }
+            }
+          },
+          "transient_ms": {
+            "type": ["object", "null"],
+            "properties": {
+              "onset_ms": { "type": "integer" },
+              "main_transient_ms": { "type": "integer" },
+              "peak_ms": { "type": "integer" },
+              "tail_end_ms": { "type": "integer" },
+              "active_duration_ms": { "type": "integer" }
+            }
+          },
+          "file_path": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    }
+  }
+}

@@ -2,6 +2,19 @@
 
 ## [未发布]
 
+面向「高价值实证网络寻源 + 精简耐用本地音频库 + 混合媒介统一时间线」的兼容能力全面升级：在 100% 向后兼容既有 `4.1.0` 三线引擎与全部 356 项旧单测（全仓扩展至 371 项单测）的前提下，新增统一整数帧生产计划 IR、反向聚焦型零 Key 寻源与长片自动定段引擎、全自动中性五级版权总账、公开仓 UCS-Lite 音频引擎与节拍循环拼接器、稀疏 Alpha 叠加渲染器及统一 `svideo` CLI 门面。
+
+**新增**
+- **双层统一整数帧 IR 与 EDL v2 编译链（`scripts/production_plan.py`、`scripts/compile_edl.py`、`schemas/production-plan.schema.json`、`scripts/validate_edl.py --grammar`）**：引入有理数整数帧时钟（`FrameClock`）、旁白前置定时、四档真实性等级 `truth_mode`（`exact / representative / illustrative / fictional`）与 `continuity_group` 连续组；扩展 `validate_edl.py --grammar` 拦截 AI↔实拍边界叠化、未标示意的 `exact` AI 替代与未静音 R3 片段。
+- **反向聚焦型零 Key 视频/史料/真照片寻源网关（`scripts/source_triage.py`、`scripts/query_planner.py`、`scripts/providers/{archive_org,wikimedia,nasa_dvids,ytdlp_editorial,pexels}.py`、`scripts/segment_locator.py`、`scripts/source_review.py`、`scripts/source_fulfill.py`、`references/sourcing.md`）**：自然风光/氛围空镜/抽象画面 0 毫秒直走 AI，网络寻源 100% 聚焦时事新闻、历史纪录片/新闻片、真实历史照片、科技发布会与极短评论引用；整片先离线簇化再检索（同源间隔 ≥10s、单源占簇 ≤40%），支持零全片下载的章节/字幕/heatmap 定段 + 原生单趟 FFmpeg 扫切（首尾内缩 0.4s）+ VLM 双证据验片 + 真实历史照片 Ken Burns 缓推回退。
+- **全自动中性版权总账与视觉同化（`scripts/rights.py`、`scripts/source_ledger.py`、`schemas/source-ledger.schema.json`、`scripts/conform.py`、`references/rights-and-credits.md`）**：确立 R0–R4 五级中性版权模型，`auto_neutral` 默认模式下对 R3 片段自动施加静音、≤3.8s(CN)/≤5.0s(Global) 截控、≤12% 单源封顶与 Pillow 透明来源微标直接放行（R4 水印与搬运硬拒，零指纹规避）；`conform.py` 强制 CFR + BT.709 `tv` + 禁 `minterpolate` + 4:3 档案毛玻璃框 + 30→24fps 无声空镜 0.8× 缓放；`export_publish.py` 新增可选 `--source-ledger` 联动门禁。
+- **公开仓本地优先音频引擎与节拍循环拼接（`schemas/audio-catalog.schema.json`、`scripts/audio_dsp_ingest.py`、`scripts/audio_resolver.py`、`scripts/bgm_stitcher.py`、`references/audio-and-media.md`）**：10 BGM 功能类 + 12 SFX 主类封闭正交 Schema，纯本机 FFmpeg+NumPy DSP 自动填平 `energy / dialogue_fit / bpm / loop_window` 与 15ms SFX 瞬态锚点；支持 10%–20% 软偏好凑合容差、防疲劳衰减与正式 `gap_receipt`；`bgm_stitcher.py` 实现短曲节拍无缝循环拼接。
+- **稀疏 Alpha 叠加渲染器、人声口袋微调与统一 CLI 门面（`scripts/render_overlay.py`、`scripts/mix_production_audio.py --vocal-eq-nudge`、`scripts/svideo.py`）**：支持在实拍/AI 底片上按需局部叠合透明角标/章节卡/HyperFrames Alpha 图层，并将高频操作收敛为 `svideo capabilities / plan / resolve / build / verify`。
+
+**修复与加固**
+- **补齐 `unitctl` 与 `assemble_shot_requests` 确定性门禁**：`unitctl.check_unit()` 支持 `--dispatch-manifest` / `expected_shots` 全集完整性检查防漏镜；`admit_clip()` 支持 `--dispatch-manifest` 核验 `request_hash` 及 `--fleet-ledger` 强制租约验证；`request_hash` 纳入 `aspect`、`seconds` 与参考图内容 SHA256；修复未知家族指纹静默放行提示。
+- **修复版本与文档命令漂移**：`setup.py --capabilities` 改为动态读取 `SKILL.md` 版本并实时输出零 Key 渠道/硬编/音频库布尔状态（消灭硬编码 `4.0.0` 漂移）；修正 `references/audio-and-media.md` 中 `openverse_audio.py` 与 `stock_media.py` 示例参数。
+
 ## [4.1.0] -- 2026-12-14
 
 引入「明亮通透 + 宽景优先」中性摄影策略门禁、「段落级单舞台科普图解」确定性动效原语引擎、多节拍时间采样 DOM 审计、生成期 12 种转场选型与穿插编排指南，以及中立构建溯源戳记（支持看板新旧 Skill A/B 评估），对既有 `4.0.0` 工程与已确认通用系列模板保持 100% 向后兼容。

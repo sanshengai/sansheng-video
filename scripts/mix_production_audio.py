@@ -49,7 +49,8 @@ def finite(value, label):
 
 def mix(video, narration, music, output, speech_intervals, *, source_audio='reject',
         music_gain=.15, duck_gain=.03, narration_gain=1., normalize_lufs=None,
-        parent_receipt=None, attack=.1, release=.25, narration_offset=0.):
+        parent_receipt=None, attack=.1, release=.25, narration_offset=0.,
+        vocal_eq_nudge=False):
     """Mix music at t=0, narration at its explicit offset; never truncate.
 
     source_audio: reject (default), preserve (add original lane), or replace
@@ -144,8 +145,9 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
         gain = f'min({gain},{envelope})'
     channels = next(s['channels'] for s in infos[2]['streams'] if s['codec_type'] == 'audio')
     expressions = '|'.join(f'val({channel})*({gain})' for channel in range(channels))
+    eq_chain = ",equalizer=f=1800:t=q:w=1.1:g=-3.5" if vocal_eq_nudge else ""
     filters = [f"[1:a:0]adelay={narration_offset*1000}:all=1,volume={narration_gain},apad=whole_dur={duration},atrim=duration={duration}[voice]",
-               f"[2:a:0]aeval='{expressions}',atrim=duration={duration}[bed]"]
+               f"[2:a:0]aeval='{expressions}'{eq_chain},atrim=duration={duration}[bed]"]
     lanes = '[voice][bed]'
     if source_tracks and source_audio == 'preserve':
         filters.append(f'[0:a:0]apad=whole_dur={duration},atrim=duration={duration}[original]')
@@ -219,6 +221,7 @@ def main():
     parser.add_argument('--narration-offset', type=float, default=0.)
     parser.add_argument('--normalize-lufs', type=float)
     parser.add_argument('--parent-receipt', type=Path)
+    parser.add_argument('--vocal-eq-nudge', action='store_true', help='Carve gentle -3.5dB pocket at 1.8kHz on BGM under dialogue')
     parser.add_argument('--_worker', action='store_true', help=argparse.SUPPRESS)
     args = vars(parser.parse_args())
     if not args.pop('_worker'):

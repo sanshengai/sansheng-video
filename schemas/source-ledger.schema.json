@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sansheng-video/source-ledger/v1",
+  "title": "Unified Media Source & Rights Ledger",
+  "type": "object",
+  "required": ["schema", "project", "entries"],
+  "properties": {
+    "schema": { "const": "sansheng-video/source-ledger/v1" },
+    "project": { "type": "string", "minLength": 1 },
+    "editorial_policy": {
+      "type": "string",
+      "enum": ["auto_neutral", "strict_cleared"],
+      "default": "auto_neutral"
+    },
+    "generated_at": { "type": "string" },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["asset_id", "media_kind", "source_kind", "rights_tier", "license_id", "file_sha256"],
+        "properties": {
+          "asset_id": { "type": "string", "minLength": 1 },
+          "media_kind": { "type": "string", "enum": ["video", "audio", "image", "overlay"] },
+          "source_kind": {
+            "type": "string",
+            "enum": ["own", "generated", "code", "archive_org", "wikimedia", "nasa_dvids", "newsroom", "editorial_clip", "stock_free", "local_audio", "openverse"]
+          },
+          "rights_tier": { "type": "string", "enum": ["R0", "R1", "R2", "R3", "R4"] },
+          "license_id": { "type": "string", "minLength": 1 },
+          "license_url": { "type": "string" },
+          "source_page": { "type": "string" },
+          "creator": { "type": "string" },
+          "title": { "type": "string" },
+          "file_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "used_intervals_s": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": { "type": "number", "minimum": 0 }
+            }
+          },
+          "audio_stripped": { "type": "boolean", "default": true },
+          "speech_quote": { "type": "boolean", "default": false },
+          "attribution_required": { "type": "boolean", "default": false },
+          "attribution_placement": { "type": "string", "enum": ["none", "credits", "on_screen"], "default": "none" },
+          "on_screen_text": { "type": "string" },
+          "on_screen_verified": { "type": "boolean", "default": false },
+          "ai_generated": { "type": "boolean", "default": false },
+          "ai_disclosure_embedded": { "type": "boolean", "default": false }
+        }
+      }
+    }
+  }
+}
