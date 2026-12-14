@@ -112,12 +112,13 @@ def analyze_clip_metrics(
 
     if not lums:
         return {
-            "status": "PASS_UNMEASURED",
-            "usable": True,
-            "recommended_start": win_s,
-            "recommended_end": win_e,
-            "usable_duration": win_dur,
-            "reason": "Cut check passed; no luminance samples provided.",
+            "status": "UNMEASURED",
+            "usable": False,
+            "needs_review": True,
+            "recommended_start": None,
+            "recommended_end": None,
+            "usable_duration": 0.0,
+            "reason": "Cut check passed, but no luminance samples were measured; manual review or re-probe required.",
         }
 
     n = len(lums)

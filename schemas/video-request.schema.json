@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sanshengai/sansheng-video/blob/main/schemas/video-request.schema.json",
+  "title": "sansheng-video normalized clip request contract (v1)",
+  "type": "object",
+  "required": [
+    "schema", "unit_id", "shot_id", "aspect", "role",
+    "family", "binding_hash", "prompt", "request_hash"
+  ],
+  "properties": {
+    "schema": { "const": "sansheng-video/video-request/v1" },
+    "unit_id": { "type": "string", "minLength": 1 },
+    "shot_id": { "type": "string", "minLength": 1 },
+    "aspect": { "type": "string", "minLength": 1 },
+    "role": { "type": "string", "minLength": 1 },
+    "family": { "type": "string", "minLength": 1 },
+    "profile": { "type": "string" },
+    "model": { "type": "string" },
+    "binding_hash": { "type": "string", "minLength": 8 },
+    "first_frame": {
+      "type": ["object", "null"],
+      "properties": {
+        "path": { "type": "string" },
+        "sha256": { "type": "string" }
+      }
+    },
+    "last_frame": {
+      "type": ["object", "null"],
+      "properties": {
+        "path": { "type": "string" },
+        "sha256": { "type": "string" }
+      }
+    },
+    "refs": { "type": "array", "items": { "type": "string" } },
+    "prompt": { "type": "string", "minLength": 1 },
+    "has_dialogue": { "type": "boolean", "default": false },
+    "required_usable_seconds": { "type": ["number", "null"] },
+    "generation_seconds": { "type": ["number", "null"] },
+    "seed": { "type": ["integer", "null"] },
+    "audio_intent": { "enum": ["native_dialogue", "native_foley", "silent", "post_dub"] },
+    "request_hash": { "type": "string", "minLength": 16 }
+  }
+}

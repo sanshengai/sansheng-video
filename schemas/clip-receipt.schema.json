@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sanshengai/sansheng-video/blob/main/schemas/clip-receipt.schema.json",
+  "title": "sansheng-video immutable clip provenance receipt contract (v1)",
+  "type": "object",
+  "required": [
+    "schema", "unit_id", "shot_id", "aspect", "attempt_id", "request_hash",
+    "backend", "model", "family", "render", "sha256", "created_at"
+  ],
+  "properties": {
+    "schema": { "const": "sansheng-video/clip-receipt/v1" },
+    "unit_id": { "type": "string", "minLength": 1 },
+    "shot_id": { "type": "string", "minLength": 1 },
+    "aspect": { "type": "string", "minLength": 1 },
+    "role": { "type": "string", "default": "default" },
+    "attempt_id": { "type": "string", "minLength": 1 },
+    "request_hash": { "type": "string", "minLength": 16 },
+    "binding_hash": { "type": "string" },
+    "backend": { "type": "string", "minLength": 1 },
+    "model": { "type": "string", "minLength": 1 },
+    "family": { "type": "string", "minLength": 1 },
+    "instance_alias": { "type": "string" },
+    "lease_token": { "type": ["integer", "null"] },
+    "render": {
+      "type": "object",
+      "required": ["fps", "width", "height", "duration_s"],
+      "properties": {
+        "fps": { "type": "number", "exclusiveMinimum": 0 },
+        "width": { "type": "integer", "minimum": 64 },
+        "height": { "type": "integer", "minimum": 64 },
+        "duration_s": { "type": "number", "exclusiveMinimum": 0 },
+        "has_audio": { "type": "boolean" },
+        "audio_sr": { "type": ["integer", "null"] }
+      }
+    },
+    "sha256": { "type": "string", "minLength": 64, "maxLength": 64 },
+    "submit_evidence": { "type": "object" },
+    "created_at": { "type": "string" }
+  }
+}

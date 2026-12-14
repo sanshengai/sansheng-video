@@ -2,6 +2,21 @@
 
 ## [未发布]
 
+面向多渠道并行出片与多窗口防冲突的架构级重构：确立「默认整单元同源锁定 + 零常驻 SQLite WAL 租约账本 + 三道确定性来源门禁」，在不启动任何后台常驻守护进程的前提下，同时拉满多类 AI 视频后端吞吐并阻断跨窗抢占与同集暗混画风。
+
+**⚠ 破坏性变更与迁移说明**
+- **路线 A 默认策略由「同集多后端混换」收紧为「整单元同源锁定（Unit-Level Backend Pinning）」**：多渠道并行加速改由整单元横向分流实现，同一生产单元（通常为一集）默认通过 `unit.json`（`mode: "exclusive"`）锁死单一后端家族；确需同集按视觉语法分流（如对白镜 vs 空镜）的工程，显式将 `unit.json` 设为 `mode: "role-partitioned"` 并注册 `roles` 映射即可迁移。未创建 `unit.json` 的旧工程与 `--legacy` 路径继续保持向后兼容，旧成片无需重渲染。
+
+**新增**
+- **零常驻多窗口并发租约账本（`scripts/fleet_lease.py`、`schemas/fleet.schema.json`、`profile.example/fleet.example.json`）**：纯 Python 标准库 + 本机 SQLite WAL（`BEGIN IMMEDIATE` 原子事务），提供单调递增 fencing token 防僵尸进程回写、本地 PID 与远端 `stale-unknown` 区分探活、全局频控门（出口冷却 / 抢卡最小间隔）、`SUBMIT_INTENT` 写前幂等防断网重复扣费、单窗满载自动吃满全部可用渠道 + 多窗按权重在安全边界礼让（Work-Conserving Fair Share），以及 `billing=metered` 按量付费默认硬拒机制。
+- **单元级三道来源门禁（`scripts/unitctl.py`、`schemas/{unit,video-request,clip-receipt,backend-capability}.schema.json`）**：提供派发前全表校验（`check-dispatch` 与 `assemble_shot_requests.py --unit`，即使 `--shots` 只编译单镜仍校全表）、不可变入库门禁（`admit`，校验真实解码、SHA-256、`ffprobe` 采样率/帧率物理指纹与租约令牌，违规原片自动进 `raw/_quarantine/` 绝不覆盖既有版本）、装配前复核（`check` 与 `qa_delivery.py --unit-dir`）以及带审批与旧片归档的 `repin --restart` 协议。
+- **开源云 GPU 视频编译模式（`openweights-i2v`）与多渠道运维指南（`references/production-ops.md`）**：在 `assemble_shot_requests.py` 与 `lint_video_prompt.py` 中原生接入自托管/云 GPU 开源 I2V 家族，显式标注 `verified_lip_dialogue: false` 拦截对白误派并支持原生动作拟音提示词。
+- **安全能力白名单与并发池自检（`setup.py --capabilities`、`setup.py --check-fleet`）**：只向代理输出不含私有机位路径、端口与凭证的能力摘要，并自动拦截 `fleet.json` 中的明文密钥键名。
+- **开源仓库脱敏与卫生门禁（`tests/test_public_hygiene.py`、`tests/test_fleet_lease.py`、`tests/test_unitctl.py`）**：随全套单测固化反例验证与空输入校验（全仓 344 项测试全绿）。
+
+**修复**
+- **收紧 `audit_clip_stability.py` 空样本判定**：未采集到亮度样本时不再静默返回 `PASS_UNMEASURED / usable: true`，改为明确返回 `UNMEASURED / usable: false / needs_review: true`，防止异常解码原片漏检放行。
+
 ## [3.4.0] -- 2026-12-14
 
 围绕 Google Flow 能力路由升级与四层混合声音架构完成 AI 视频指南的减法重构，净精简文档约 28% 并移除单案补丁堆砌，全部脚本接口与旧工程完全向后兼容。

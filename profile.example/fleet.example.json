@@ -1,0 +1,72 @@
+{
+  "schema": "sansheng-video/fleet/v1",
+  "ledger": "~/.sansheng/fleet/fleet.db",
+  "policies": {
+    "enforce_principal_mutex": false,
+    "default_ttl_s": 90,
+    "heartbeat_interval_s": 20,
+    "shared_gpu_audio_priority": true,
+    "shared_gpu_video_chunk_max_minutes": 45
+  },
+  "instances": [
+    {
+      "id": "flow/acct-a",
+      "kind": "video_account",
+      "resource_class": "video:flow-omni",
+      "backend": "flow",
+      "families": ["flow-omni"],
+      "principal_ref": "identity-a",
+      "egress_ref": "egress/e1",
+      "binds": ["egress/e1"],
+      "billing": "subscription",
+      "mode": "active",
+      "limits": { "soft_per_hour": 20, "cooldown_base_min": 45, "circuit_breaker_min": 180 }
+    },
+    {
+      "id": "egress/e1",
+      "kind": "rate_gate",
+      "capacity": 1,
+      "min_gap_s": 95
+    },
+    {
+      "id": "muse/lane-1",
+      "kind": "browser_lane",
+      "resource_class": "video:muse",
+      "backend": "muse",
+      "families": ["muse"],
+      "billing": "subscription",
+      "mode": "active",
+      "limits": { "cadence_s": 180 }
+    },
+    {
+      "id": "gpu/worker-1",
+      "kind": "gpu_account",
+      "resource_class": "gpu:shared",
+      "backend": "openweights",
+      "families": ["openweights-h3", "openweights-ltx", "openweights-wan"],
+      "serves": ["video", "audio", "ocr", "llm"],
+      "principal_ref": "identity-a",
+      "billing": "subscription",
+      "mode": "active"
+    },
+    {
+      "id": "gpu/grab-gate",
+      "kind": "rate_gate",
+      "capacity": 1,
+      "min_gap_s": 30
+    },
+    {
+      "id": "api/metered-example",
+      "kind": "video_account",
+      "resource_class": "video:metered-api",
+      "backend": "metered-api",
+      "families": ["metered-example"],
+      "billing": "metered",
+      "mode": "standby",
+      "authorization": null
+    }
+  ],
+  "disabled": {
+    "grok": "quota_exhausted"
+  }
+}

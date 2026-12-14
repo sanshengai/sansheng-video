@@ -68,3 +68,41 @@ class PortableSetupTests(unittest.TestCase):
             (target / "profile.json").write_text("")
             with self.assertRaises(ValueError):
                 setup.profile()
+
+    def test_capabilities_whitelist_and_check_fleet_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "priv"
+            pdir.mkdir()
+            fleet_ok = {
+                "schema": "sansheng-video/fleet/v1",
+                "ledger": str(Path(tmp) / "fleet.db"),
+                "policies": {"enforce_principal_mutex": False},
+                "instances": [
+                    {"id": "flow/a", "kind": "video_account", "families": ["flow-omni"], "mode": "active"},
+                ],
+            }
+            (pdir / "fleet.json").write_text(json.dumps(fleet_ok), encoding="utf-8")
+            (pdir / "profile.json").write_text(json.dumps({
+                "brand": {"name": "PublicSafeStudio"},
+                "fleet": {"manifest": "fleet.json", "ledger": str(Path(tmp) / "fleet.db")},
+                "output_root": "/secret/local/path/do-not-expose",
+            }), encoding="utf-8")
+
+            fc = setup.check_fleet(str(pdir))
+            self.assertTrue(fc["ok"])
+            self.assertTrue(fc["ledger_ready"])
+            self.assertEqual(fc["families"], ["flow-omni"])
+
+            cap = setup.capabilities(str(pdir))
+            dumped = json.dumps(cap)
+            self.assertEqual(cap["brand_name"], "PublicSafeStudio")
+            self.assertTrue(cap["fleet"]["ready"])
+            self.assertNotIn("/secret/local/path", dumped)
+
+            # Anti-example: raw secret key in fleet.json MUST fail check_fleet
+            fleet_bad = {**fleet_ok, "api_key": "sk-leaked-secret"}
+            (pdir / "fleet.json").write_text(json.dumps(fleet_bad), encoding="utf-8")
+            fc_bad = setup.check_fleet(str(pdir))
+            self.assertFalse(fc_bad["ok"])
+            self.assertTrue(any("raw secret key" in e for e in fc_bad["errors"]))
+

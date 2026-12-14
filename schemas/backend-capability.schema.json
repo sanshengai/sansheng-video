@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sanshengai/sansheng-video/blob/main/schemas/backend-capability.schema.json",
+  "title": "sansheng-video backend capability contract (v1)",
+  "type": "object",
+  "required": ["schema", "backend", "model", "family", "render", "inputs", "billing"],
+  "properties": {
+    "schema": { "const": "sansheng-video/backend-capability/v1" },
+    "backend": { "type": "string", "minLength": 1 },
+    "model": { "type": "string", "minLength": 1 },
+    "family": { "type": "string", "minLength": 1 },
+    "recipe": { "type": "string" },
+    "render": {
+      "type": "object",
+      "required": ["fps", "aspects", "duration_s", "audio"],
+      "properties": {
+        "fps": { "type": "number", "exclusiveMinimum": 0 },
+        "resolution": { "type": "string" },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "integer", "minimum": 64 }
+          }
+        },
+        "aspects": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "duration_s": {
+          "type": "object",
+          "required": ["min", "max"],
+          "properties": {
+            "min": { "type": "number", "exclusiveMinimum": 0 },
+            "max": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "audio": {
+          "type": "object",
+          "required": ["native", "verified_lip_dialogue"],
+          "properties": {
+            "native": { "type": "boolean" },
+            "sample_rate": { "type": ["integer", "null"] },
+            "channels": { "type": ["integer", "null"] },
+            "verified_lip_dialogue": { "type": "boolean" },
+            "music_controllable": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "required": ["first_frame", "last_frame"],
+      "properties": {
+        "first_frame": { "type": "boolean" },
+        "last_frame": { "type": "boolean" },
+        "refs_max": { "type": "integer", "minimum": 0 },
+        "face_refs_max": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "lint_mode": { "type": "string" },
+    "billing": { "enum": ["subscription", "local", "metered"] },
+    "yield_boundary": { "enum": ["per_shot", "session_rotation", "chunk_boundary", "unit_boundary"] },
+    "instance_concurrency": { "type": "integer", "minimum": 1 },
+    "supports": {
+      "type": "object",
+      "properties": {
+        "reconcile": { "type": "boolean" },
+        "cancel_owned": { "type": "boolean" }
+      }
+    }
+  }
+}

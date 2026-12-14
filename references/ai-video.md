@@ -1,6 +1,6 @@
 # 路线 A · AI 生成视频流水线与提示词契约
 
-> 适用场景：逐镜 AI 短片、漫剧、绘本/历史动画、参考片复刻与换品换人。各后端选模与硬边界见 [ai-adapters.md](ai-adapters.md)；复刻换品见 [remake-swap.md](remake-swap.md)。
+> 适用场景：逐镜 AI 短片、漫剧、绘本/历史动画、参考片复刻与换品换人。各后端选模与硬边界见 [ai-adapters.md](ai-adapters.md)；多渠道并行与多窗隔离见 [production-ops.md](production-ops.md)；复刻换品见 [remake-swap.md](remake-swap.md)。
 
 ## 一、核心心智模型：首帧锁静态，视频写「画面 + 声音」正向双层简报
 
@@ -9,20 +9,21 @@
    - **画面层（Subject & Action / Scene & Light / Camera）**：锁定首帧可见主体与方位（多人镜按画面左/中/右 + 服装锁唯一说话人，对白镜标 `Only active speaker moves lips`），只给 1 个清晰运镜与 1 个从首帧姿态自然延续的物理可见变化；不堆砌多段世界观圣经、`CUTS TO:` 或冗长负面禁词，把自然细节与节奏张力交给模型。
    - **声音层（Sound Layer）**：按需写正向 `SFX:`（具体材质动作拟音）、`Ambient noise:`（空间氛围）或冒号对白，并显式标明 `No music`（单镜即成片例外）。
 
-## 二、目录即记忆与同集多后端无缝切换
+## 二、目录即记忆与单元级后端同源锁定
 
 ```text
 <project>/
 ├── brief.md          # 制作单（风格模块、资产清单、画幅、音画策略）
-├── shots.json        # 结构化镜头表（IR 真源，支持逐镜 profile/backend 覆盖）
+├── unit.json         # 单元后端家族锁（默认 exclusive 单家族；显式按角色分区才用 role-partitioned）
+├── shots.json        # 结构化镜头表（IR 真源，与具体后端解耦）
 ├── frames/           # 审定首/尾帧图（全局唯一命名：S01-v1.png、S01-end.png）
-├── raw/              # 后端中立原片与回执：raw/<shot_id>/<v1>/{video.mp4, receipt.json, request.json}
-├── selections/       # 选片指针（shot_id -> version + sha256，下游与后端彻底解耦）
+├── raw/              # 不可变原片与回执：raw/<shot>/<aspect>/<attempt>/{video.mp4, receipt.json}（违规进 _quarantine/）
+├── selections/       # 选片指针（selection.json：shot_id -> attempt + sha256 + binding_hash）
 └── strips/ · qa/     # 0.5–1s 抽帧联系表、稳定性与最终交付报告
 ```
 
 - **先小样后放量**：新画风或新后端先跑 2–3 镜高风险样本验通首帧锁合、音画与过审率再整集放量；长片无对白靠「大景尺度 → 中景关系 → 特写物理」交替呼吸。
-- **中性契约与能力边界**：同一集只维护一份 `shots.json`，`assemble_shot_requests.py --lint --manifest-json` 一次编译混合队列并落盘中性目录，下游剪辑调色混音零改码。**无声/旁白压画镜**在 Flow / Muse / Grok 间三向互换；**原生口型对白镜**在 Flow ↔ Grok 双向互换（`--lint` 自动拦阻把对白镜误派给无声后端）。
+- **默认整单元同源，并行靠整单元分流**：同一单元只维护一份 `shots.json`，但不同模型家族在色彩、运动与原生采样率上差异明显，默认整单元由 `unit.json` 锁定单一后端家族（多渠道加速走**整集横向分流**而非同集混拼；仅当制作单明确区分镜头角色如对白 vs 空镜时，启用 `role-partitioned` 并由 `assemble_shot_requests.py --unit --lint` 全表拦截）。细节见 [production-ops.md](production-ops.md)。
 
 ## 三、四层混合声音架构
 
@@ -40,8 +41,8 @@
 ## 四、确定性编译、机检与原片稳态筛查
 
 ```sh
-# 1. 编译镜头表（支持 flow-i2v/r2v/t2v、muse-i2v-still/action、i2v-continuous、grok-r2v、omni-ref、keyframe）
-python3 scripts/assemble_shot_requests.py shots.json --profile flow-i2v --lint --manifest-json out/dispatch.json --out out/
+# 1. 编译镜头表（支持 flow-i2v/r2v/t2v、muse-i2v-still/action、i2v-continuous、openweights-i2v、grok-r2v、omni-ref、keyframe）
+python3 scripts/assemble_shot_requests.py shots.json --unit <unit_dir> --profile flow-i2v --lint --manifest-json out/dispatch.json --out out/
 
 # 2. 提示词与静态关键帧预检（零 error 才送生成）
 python3 scripts/lint_video_prompt.py shots.json --mode flow-i2v
@@ -59,4 +60,4 @@ python3 scripts/audit_clip_stability.py raw/S01.mp4 --min-duration 5.0
 2. **三条通用返修原则（不靠堆砌单案补丁墙）**：
    - **所见即所动，正向写因果**：只正向描写目标形态、施力源与物理边界，不反复复述错项或易诱发贴图幻觉的特征词；不让动作超出首帧几何净空。
    - **改因不叠加（Override, Never Append）**：按「首帧矛盾 → 物理过复杂 → 运镜冲突 → 光色漂移 → 声音口型」逐层定位真因，返修时整条重写覆盖，绝不在失败旧词后打补丁。
-   - **最多返修 2 次即换模式**：每镜「首次 + 最多 2 次」有诊断修改仍不收敛，立刻升维切换路径（改首尾帧双锁、用 `video edit` 局改、重排首帧、拆短镜或同表换后端），绝不无止境抽卡烧额度。
+   - **最多返修 2 次即换模式**：每镜「首次 + 最多 2 次」有诊断修改仍不收敛，立刻升维切换路径（改首尾帧双锁、用 `video edit` 局改、重排首帧、拆短镜，或对整单元走 `unitctl.py repin --restart` 切换后端家族），绝不在同一单元内静默混拼或无止境抽卡烧额度。

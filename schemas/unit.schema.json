@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sanshengai/sansheng-video/blob/main/schemas/unit.schema.json",
+  "title": "sansheng-video production unit pin & isolation contract (v1)",
+  "type": "object",
+  "required": ["schema", "unit_id", "revision", "pin"],
+  "properties": {
+    "schema": { "const": "sansheng-video/unit/v1" },
+    "unit_id": { "type": "string", "minLength": 1 },
+    "edition_id": { "type": "string", "default": "main" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "aspects": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string" }
+    },
+    "pin": {
+      "type": "object",
+      "required": ["mode", "pinned_at"],
+      "properties": {
+        "mode": { "enum": ["exclusive", "role-partitioned"] },
+        "family": { "type": "string" },
+        "model": { "type": "string" },
+        "roles": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "render": {
+          "type": "object",
+          "properties": {
+            "fps": { "type": "number" },
+            "audio_sr": { "type": ["integer", "null"] },
+            "min_short_edge": { "type": "integer" }
+          }
+        },
+        "conform": { "type": "object" },
+        "pinned_at": { "type": "string" },
+        "pinned_by": { "type": "string" },
+        "approved_by": { "type": ["string", "null"] },
+        "binding_hash": { "type": "string" }
+      }
+    },
+    "legacy_unverified": { "type": "boolean", "default": false },
+    "repins": {
+      "type": "array",
+      "items": { "type": "object" }
+    }
+  }
+}

@@ -57,9 +57,12 @@ def test_rejects_progressive_tail_exposure_collapse():
 
 
 def test_empty_and_cli_json_roundtrip():
-    # Empty lums with no cuts passes cut check cleanly
+    # Empty lums must NOT pass silently; requires manual review or re-probe
     res = acs.analyze_clip_metrics(lums=[], maes=[], cuts_s=[], min_duration_s=5.0, cap_s=9.0)
-    assert res["usable"] is True
+    assert res["status"] == "UNMEASURED"
+    assert res["usable"] is False
+    assert res["needs_review"] is True
+    assert res["recommended_start"] is None
 
     with tempfile.TemporaryDirectory() as td:
         p_ok = Path(td) / "steady.json"

@@ -432,5 +432,62 @@ def test_per_shot_multi_backend_switching_manifest_and_capability_guard(tmp_path
         asr.load(p_unk, profile="flow-i2v")
 
 
+def test_unit_flag_enforces_whole_unit_pin_before_shots_filter_and_openweights_i2v(tmp_path):
+    import unitctl
+
+    udir = tmp_path / "unit_ep"
+    unitctl.pin_unit(udir, unit_id="ep120", mode="exclusive", family="openweights-h3")
+    s1 = shot(
+        id="H01",
+        first_frame="droplet resting on lotus leaf",
+        camera="Locked-off macro tripod shot",
+        action=["droplet rolls gently across leaf surface"],
+        ambient="subtle leaf sway",
+        end_state="droplet balanced near center",
+        ambience="soft garden air",
+        foley="light water roll",
+        characters=[],
+    )
+    s2_bad_backend = dict(s1, id="H02", backend="muse")
+    p_mix = table(tmp_path, [s1, s2_bad_backend])
+
+    # Even when --shots H01 only requests the clean shot, Gate 1 validates ALL shots in table and blocks mixing!
+    sys.argv = [
+        "x", str(p_mix), "--out", str(tmp_path / "out_mix"),
+        "--profile", "openweights-i2v", "--unit", str(udir), "--shots", "H01", "--lint",
+    ]
+    with pytest.raises(SystemExit) as exc:
+        asr.main()
+    assert exc.value.code == 1
+
+    # Dialogue shot on openweights-i2v must be blocked by unit gate
+    s_dlg = dict(s1, id="H03", dialogue="MINA says: Look closely.")
+    p_dlg = table(tmp_path, [s_dlg])
+    sys.argv = [
+        "x", str(p_dlg), "--out", str(tmp_path / "out_dlg"),
+        "--profile", "openweights-i2v", "--unit", str(udir), "--lint",
+    ]
+    with pytest.raises(SystemExit) as exc2:
+        asr.main()
+    assert exc2.value.code == 1
+
+    # Clean pure openweights-i2v unit passes and writes video-request/v1 metadata to manifest
+    p_ok = table(tmp_path, [s1])
+    manifest_path = tmp_path / "out_ok/dispatch.json"
+    sys.argv = [
+        "x", str(p_ok), "--out", str(tmp_path / "out_ok"),
+        "--profile", "openweights-i2v", "--unit", str(udir), "--lint", "--manifest-json", str(manifest_path),
+    ]
+    asr.main()
+    rows = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert len(rows) == 1
+    assert rows[0]["schema"] == "sansheng-video/video-request/v1"
+    assert rows[0]["unit_id"] == "ep120"
+    assert rows[0]["family"] == "openweights-h3"
+    assert rows[0]["binding_hash"].startswith("sha256:")
+    assert rows[0]["request_hash"].startswith("sha256:")
+
+
+
 
 

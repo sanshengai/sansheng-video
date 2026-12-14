@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -17,6 +18,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lint_video_prompt import CAM_MOVE_RE, lint_shot_prompt, strip_negated_clauses
+import unitctl
 
 SHOT_FIELDS = ("id", "segment", "first_frame", "action", "camera", "ambient", "end_state",
                "ambience", "foley")
@@ -24,17 +26,26 @@ WINDOWS = ("0-3s", "3-7s", "7-10s")
 MUSIC_NONE = "none (no background music; the score is added in post)"
 PROFILES = (
     "i2v-continuous", "legacy", "keyframe", "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous",
-    "muse-t2v", "grok-r2v", "omni-ref", "flow-i2v", "flow-r2v", "flow-t2v",
+    "muse-t2v", "grok-r2v", "omni-ref", "flow-i2v", "flow-r2v", "flow-t2v", "openweights-i2v",
 )
 BACKEND_PROFILE_ALIASES: dict[str, str] = {
     "flow": "flow-i2v",
+    "flow-omni": "flow-i2v",
+    "flow-veo-lite": "flow-i2v",
     "muse": "muse-i2v-continuous",
     "grok": "grok-r2v",
     "omni": "omni-ref",
     "i2v-continuous": "muse-i2v-continuous",
+    "openweights": "openweights-i2v",
+    "openweights-h3": "openweights-i2v",
+    "openweights-ltx": "openweights-i2v",
+    "openweights-wan": "openweights-i2v",
+    "h3": "openweights-i2v",
 }
 DIALOGUE_CAPABLE_PROFILES = frozenset({"flow-i2v", "flow-r2v", "flow-t2v", "grok-r2v", "legacy"})
-SILENT_ONLY_PROFILES = frozenset({"muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous", "muse-t2v", "omni-ref"})
+SILENT_ONLY_PROFILES = frozenset({
+    "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous", "muse-t2v", "omni-ref", "openweights-i2v",
+})
 _GROK_SLOW_RE = re.compile(r"\bslow(?:ly|er|est|ing)?\b", re.I)
 STYLE_KEYFRAME_ORDER = ("anchor", "light", "color", "texture", "composition", "mood")
 STYLE_VIDEO_ORDER = ("anchor", "light", "color", "texture", "motion", "mood")
@@ -63,11 +74,35 @@ def backend_family_for(profile: str) -> str:
         return "flow"
     if norm.startswith("muse-"):
         return "muse"
+    if norm == "openweights-i2v":
+        return "openweights"
     if norm == "grok-r2v":
         return "grok"
     if norm == "omni-ref":
         return "omni-ref"
     return norm
+
+
+def resolve_unit_family(shot: dict, eff_prof: str, unit: dict) -> str:
+    """Resolve the concrete unit family for Gate-1 dispatch validation."""
+    explicit_fam = str(shot.get("family") or "").strip()
+    if explicit_fam:
+        return explicit_fam
+    role = str(shot.get("role") or "default").strip()
+    target_backend = backend_family_for(eff_prof)
+    try:
+        exp_fam = unitctl.expected_family(unit, role)
+        exp_cap = unitctl.DEFAULT_FAMILY_CAPABILITIES.get(exp_fam) or {}
+        if exp_cap.get("backend") == target_backend or exp_fam == target_backend:
+            return exp_fam
+    except ValueError:
+        pass
+    if target_backend == "openweights":
+        return "openweights-h3"
+    if target_backend == "flow":
+        fm = str(shot.get("flow_model") or "").lower()
+        return "flow-veo-lite" if "veo" in fm else "flow-omni"
+    return target_backend
 
 
 def check_backend_capability(shot: dict, profile: str) -> list[dict]:
@@ -119,7 +154,7 @@ def load(path, profile="legacy"):
         if eff_prof == "legacy":
             if locks.get("native_music") and not shot.get("music_dynamic"):
                 missing.append("music_dynamic")
-        elif eff_prof not in ("muse-i2v-still", "muse-i2v-continuous", "flow-i2v", "keyframe") and not shot.get("action"):
+        elif eff_prof not in ("muse-i2v-still", "muse-i2v-continuous", "flow-i2v", "openweights-i2v", "keyframe") and not shot.get("action"):
             missing.append("action")
         if missing:
             raise ValueError(f"{shot.get('id', '?')} 缺字段：{', '.join(missing)}")
@@ -372,6 +407,27 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
         lines.append(_audio_line(shot))
         return "\n".join(line for line in lines if line.strip())
 
+    if profile == "openweights-i2v":
+        lock_parts = ["Exact start image as frame 1", "keep scene, subjects and lighting consistent"]
+        if pos:
+            lock_parts.append(pos)
+        if char_anchors:
+            lock_parts.append(char_anchors)
+        lock_parts.append(count_end.rstrip("."))
+        lines = [
+            "Ref Lock: " + "; ".join(lock_parts) + ".",
+            f"Camera: {sentence(shot['camera'])}",
+        ]
+        if shot.get("action"):
+            main, tail = _format_action_windows(shot)
+            lines.append(f"Action: {main}. {tail}.")
+        else:
+            lines.append("Action: Continuous steady progression from frame 1 while subjects and scene remain consistent.")
+        lines.append(f"Ambient: {sentence(shot['ambient'])}")
+        lines.append(_flow_guard_line(shot))
+        lines.append(_audio_line(shot))
+        return "\n".join(line for line in lines if line.strip())
+
     if profile == "flow-i2v":
         end_frame = (shot.get("end_frame") or "").strip()
         lock_parts = ["Start frame locked as frame 1"]
@@ -480,6 +536,7 @@ def _lint_mode_for(profile):
         "flow-i2v": "flow-i2v",
         "flow-r2v": "flow-r2v",
         "flow-t2v": "flow-t2v",
+        "openweights-i2v": "openweights-i2v",
     }[profile]
 
 
@@ -543,19 +600,44 @@ def main():
     ap.add_argument("--style", default="default", help="locks.style 中的变体名")
     ap.add_argument("--profile", default="i2v-continuous", choices=PROFILES, help="默认输出编译模式（镜头级 profile/backend 字段可逐镜覆盖；旧 15 段台账显式传 legacy）")
     ap.add_argument("--lint", action="store_true", help="拼装后运行跨字段矛盾与后端能力边界校验，有 error 则退出码 1")
+    ap.add_argument("--unit", help="单元目录（含 unit.json）；启用 Gate 1 全集一致性和能力校验，并在 --manifest-json 中写入绑定元数据")
     ap.add_argument("--manifest-json", help="可选输出后端中立的分发清单 JSON（含逐镜 resolved profile / backend_family / prompt / expected_output）")
     args = ap.parse_args()
     data = load(args.table, profile=args.profile)
     locks, segments = data["locks"], data.get("segments", {})
     if args.style not in locks["style"]:
         raise SystemExit(f"未定义的风格变体：{args.style}")
+
+    unit = None
+    all_resolved_profiles = {s["id"]: resolve_profile(s, args.profile) for s in data["shots"]}
+    unit_families: dict[str, str] = {}
+    if args.unit:
+        unit = unitctl.load_unit(Path(args.unit))
+        dispatch_rows = []
+        for s in data["shots"]:
+            eff_prof = all_resolved_profiles[s["id"]]
+            ufam = resolve_unit_family(s, eff_prof, unit)
+            unit_families[s["id"]] = ufam
+            dispatch_rows.append({
+                "shot_id": s["id"],
+                "aspect": str(s.get("aspect") or "16:9"),
+                "role": str(s.get("role") or "default"),
+                "family": ufam,
+                "has_dialogue": bool(str(s.get("dialogue") or "").strip()),
+            })
+        gate = unitctl.check_dispatch(unit, dispatch_rows)
+        if not gate["ok"]:
+            for err in gate["errors"]:
+                print(f"[UNIT GATE ERROR] {err.get('shot_id', '?')} ({err.get('code')}): {err.get('message')}", file=sys.stderr)
+            raise SystemExit(1)
+
     wanted = set(args.shots.split(",")) if args.shots else None
     shots = [s for s in data["shots"] if wanted is None or s["id"] in wanted]
     if wanted and len(shots) != len(wanted):
         raise SystemExit(f"找不到镜头：{', '.join(sorted(wanted - {s['id'] for s in shots}))}")
 
     default_norm = normalize_profile(args.profile)
-    resolved_profiles = {s["id"]: resolve_profile(s, args.profile) for s in shots}
+    resolved_profiles = {s["id"]: all_resolved_profiles[s["id"]] for s in shots}
 
     lint_errors = []
     if args.lint:
@@ -603,8 +685,9 @@ def main():
         (out / name).write_text(body + "\n", encoding="utf-8")
 
     if args.manifest_json:
-        manifest_rows = [
-            {
+        manifest_rows = []
+        for s in shots:
+            row = {
                 "id": s["id"],
                 "batch": s.get("batch", "all"),
                 "seconds": s.get("seconds"),
@@ -615,8 +698,27 @@ def main():
                 "prompt": compiled_by_id[s["id"]],
                 "expected_output": f"raw/{s['id']}/v1/video.mp4",
             }
-            for s in shots
-        ]
+            if unit is not None:
+                ufam = unit_families[s["id"]]
+                req_blob = json.dumps({
+                    "unit_id": unit["unit_id"],
+                    "shot_id": s["id"],
+                    "profile": row["profile"],
+                    "family": ufam,
+                    "prompt": row["prompt"],
+                    "refs": row["refs"],
+                }, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                row.update({
+                    "schema": "sansheng-video/video-request/v1",
+                    "unit_id": unit["unit_id"],
+                    "shot_id": s["id"],
+                    "aspect": str(s.get("aspect") or "16:9"),
+                    "role": str(s.get("role") or "default"),
+                    "family": ufam,
+                    "binding_hash": unit["pin"]["binding_hash"],
+                    "request_hash": "sha256:" + hashlib.sha256(req_blob).hexdigest()[:24],
+                })
+            manifest_rows.append(row)
         mpath = Path(args.manifest_json)
         mpath.parent.mkdir(parents=True, exist_ok=True)
         mpath.write_text(json.dumps(manifest_rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sanshengai/sansheng-video/blob/main/schemas/fleet.schema.json",
+  "title": "sansheng-video fleet topology contract (v1)",
+  "type": "object",
+  "required": ["schema", "ledger", "instances"],
+  "properties": {
+    "schema": { "const": "sansheng-video/fleet/v1" },
+    "ledger": { "type": "string", "minLength": 1 },
+    "policies": {
+      "type": "object",
+      "properties": {
+        "enforce_principal_mutex": { "type": "boolean", "default": false },
+        "default_ttl_s": { "type": "integer", "minimum": 15, "default": 90 },
+        "heartbeat_interval_s": { "type": "integer", "minimum": 5, "default": 20 },
+        "shared_gpu_audio_priority": { "type": "boolean", "default": true },
+        "shared_gpu_video_chunk_max_minutes": { "type": "integer", "minimum": 5, "default": 45 }
+      }
+    },
+    "instances": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["video_account", "browser_lane", "gpu_account", "rate_gate", "local_slot"] },
+          "resource_class": { "type": "string" },
+          "backend": { "type": "string" },
+          "families": { "type": "array", "items": { "type": "string" } },
+          "serves": { "type": "array", "items": { "type": "string" } },
+          "principal_ref": { "type": ["string", "null"] },
+          "egress_ref": { "type": ["string", "null"] },
+          "binds": { "type": "array", "items": { "type": "string" } },
+          "capacity": { "type": "integer", "minimum": 1, "default": 1 },
+          "min_gap_s": { "type": "number", "minimum": 0 },
+          "billing": { "enum": ["subscription", "local", "metered"], "default": "subscription" },
+          "mode": { "enum": ["active", "standby", "disabled"], "default": "active" },
+          "limits": { "type": "object" },
+          "authorization": {
+            "type": ["object", "null"],
+            "properties": {
+              "budget_usd": { "type": "number", "exclusiveMinimum": 0 },
+              "expires_at": { "type": "string" },
+              "approved_by": { "type": "string" }
+            }
+          },
+          "executor": {
+            "type": "object",
+            "properties": {
+              "adapter": { "type": "string" },
+              "argv": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      }
+    },
+    "disabled": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

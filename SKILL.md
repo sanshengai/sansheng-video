@@ -13,12 +13,12 @@ metadata:
 
 ## 第一步：配置与三线路由
 
-1. 局改先定位工程和影响段。需要作者偏好或开始生产时，在 Skill 根执行 `python3 setup.py --show-profile`。按 `root` 选择 `context_file` 对应部分，取素材才读 `media_library.usage`。未配置时依项目选风格。
+1. 局改先定位工程和影响段。需要作者偏好或开始生产时，在 Skill 根执行 `python3 setup.py --capabilities --json`（安全能力白名单）或 `--show-profile`；启用私有并发资源池时再跑 `--check-fleet`。按 `root` 选择 `context_file` 对应部分，取素材才读 `media_library.usage`。未配置时依项目选风格。
 2. 按主要交付选择主线，跨技法只补读相关段落。
 
 | 主线 | 适用场景 | 主手册 | 按需专项 |
 |---|---|---|---|
-| **路线 A · AI 生成视频** | 逐镜短片、动漫短剧、绘本/历史动画、参考片复刻与换品换人（Google Flow / Muse / Grok / Seedance / 可灵 / Veo / Sora 等） | [ai-video.md](references/ai-video.md)、[ai-adapters.md](references/ai-adapters.md) | 复刻与局部元素替换加读 [remake-swap.md](references/remake-swap.md) |
+| **路线 A · AI 生成视频** | 逐镜短片、动漫短剧、绘本/历史动画、参考片复刻与换品换人（Google Flow / Muse / Grok / 开源云 GPU / Seedance / 可灵 / Veo / Sora 等） | [ai-video.md](references/ai-video.md)、[ai-adapters.md](references/ai-adapters.md) | 复刻换品加读 [remake-swap.md](references/remake-swap.md)；多渠道并行与多窗隔离加读 [production-ops.md](references/production-ops.md) |
 | **路线 B · 代码与数理动画** | 文章/课程转视频、产品宣传片、真实网页演示、数理化公式与几何动画 | [code-animation.md](references/code-animation.md) | 数理推导与 ManimGX 混血双引擎加读 [stem-animation.md](references/stem-animation.md) |
 | **路线 C · 真实媒体剪辑** | 真人口播、录屏演示、实拍 B-roll 剪辑、补音、调色与多画幅改版 | [media-edl.md](references/media-edl.md) | — |
 
@@ -49,7 +49,7 @@ metadata:
 | 响度在平台目标 ±1 LU 内，真峰值 ≤ −1.0 dBTP，缺轨即失败 | 计划有声 | `qa_delivery.py` |
 | 允许无音轨，核对意外声音。意图未明时先核制作单，不自动补音 | 计划无声或待核 | 轨道与制作单 |
 | 首帧完整构图；需发布成片随本集一次产出在线播放版与横竖 WebP 封面 | 全部（发布片） | `export_web_delivery.py --check-only`、`export_covers.py --check-only` |
-| 路线 A 提示词零硬错、单镜无切镜/塌陷、跨镜视觉连续 | 路线 A | `lint_video_prompt.py`、`audit_clip_stability.py`、抽帧联系表 |
+| 路线 A 提示词零硬错、单元来源同源锁定、单镜无切镜/塌陷、跨镜视觉连续 | 路线 A | `lint_video_prompt.py`、`unitctl.py check`、`audit_clip_stability.py`、抽帧联系表 |
 | 路线 B 唯一时间源合法、可读性与 DOM/SVG 几何无碰撞、声音全部入轨 | 路线 B | `production_timeline.py validate`、`check_readability.py`、`audit_svg_dom_layout.mjs`、`render_production.py` |
 | 路线 C EDL 合法、拼接流兼容、局部修订未污染非修改区间 | 路线 C | `validate_edl.py`、`check_merge_compat.py`、`compare_frames.py` |
 | 干净上下文独立评审（先看联系表复述再对制作单）与如实交付报告 | 全部（成片） | [delivery-and-qa.md](references/delivery-and-qa.md) |

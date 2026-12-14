@@ -219,6 +219,14 @@ def build_summary_md(s):
             "beats": "每个节拍点后取一帧，逐段看每段画面"}
     for k in ("hook", "phone", "beats"):
         L.append(f"- {s['sheets'].get(k) or '（未生成）'}：{uses[k]}")
+    if s.get("unit_check") is not None:
+        uc = s["unit_check"]
+        L += ["", "## 单元来源与一致性门禁", ""]
+        if uc.get("ok"):
+            L.append(f"- 结论：通过（已校验 {uc.get('checked_clips', 0)} 条已选镜头，来源家族、SHA-256 与媒体指纹一致）")
+        else:
+            errs = "; ".join(f"{e.get('key', '?')}:{e.get('code')}" for e in uc.get("errors", []))
+            L.append(f"- 结论：不通过（{errs or 'unit check failed'}）")
     L += ["", f"原始报告：{s['report_md']}、{s['report_json']}", ""]
     return "\n".join(L)
 
@@ -230,6 +238,7 @@ def main(argv=None):
     ap.add_argument("--platform")
     ap.add_argument("--out", required=True, help="测量输出目录，放在工程里，如 PROJECT/qa")
     ap.add_argument("--profile-dir")
+    ap.add_argument("--unit-dir", help="可选单元目录（含 unit.json）；存在时一并执行来源家族与 SHA-256 校验")
     ap.add_argument("--json", action="store_true", help="标准输出打印 summary.json")
     args = ap.parse_args(argv)
 
@@ -298,8 +307,29 @@ def main(argv=None):
     if plan:
         cuts.update(compare_cuts(detected, plan["cuts"], fps))
 
+    unit_check = None
+    unit_dir = Path(args.unit_dir) if args.unit_dir else (video.parent if (video.parent / "unit.json").is_file() else None)
+    if unit_dir is not None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import unitctl
+        try:
+            unit_check = unitctl.check_unit(unit_dir)
+        except (OSError, ValueError) as exc:
+            unit_check = {"ok": False, "checked_clips": 0, "errors": [{"code": "unit_load_failed", "message": str(exc)}], "warnings": []}
+
+    unit_ok = True if unit_check is None else bool(unit_check.get("ok"))
+    all_ok = ok and unit_ok
+    if all_ok:
+        status_str = "loudness_ok"
+    elif not ok and not unit_ok:
+        status_str = "loudness_and_unit_failed"
+    elif not unit_ok:
+        status_str = "unit_provenance_failed"
+    else:
+        status_str = "loudness_failed"
+
     summary = {
-        "status": "loudness_ok" if ok else "loudness_failed",
+        "status": status_str,
         "video": str(video), "platform": args.platform, "fps": fps,
         "loudness": {**targets, "tolerance_lu": LOUDNESS_TOLERANCE_LU,
                      "measured_lufs": _jnum(lufs), "measured_true_peak": _jnum(tp),
@@ -308,11 +338,13 @@ def main(argv=None):
         "sheets": report.get("sheets", {}),
         "report_md": str(out / "report.md"), "report_json": str(rj),
     }
+    if unit_check is not None:
+        summary["unit_check"] = unit_check
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2))
     md = build_summary_md(summary)
     (out / "summary.md").write_text(md)
     print(json.dumps(summary, ensure_ascii=False, indent=2) if args.json else md)
-    return 0 if ok else 1
+    return 0 if all_ok else 1
 
 
 if __name__ == "__main__":
