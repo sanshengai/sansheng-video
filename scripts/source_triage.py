@@ -93,6 +93,7 @@ def recommended_providers(category: str, capabilities: dict[str, Any] | None = N
     sourcing = (capabilities or {}).get("sourcing") or {}
     ytdlp_ready = bool(sourcing.get("ytdlp_ready", True))
     opt_keys = sourcing.get("optional_key_providers") or {}
+    has_pixabay = bool(opt_keys.get("pixabay"))
     has_pexels = bool(opt_keys.get("pexels"))
 
     if category in ("historical_archive", "space_science"):
@@ -110,6 +111,8 @@ def recommended_providers(category: str, capabilities: dict[str, Any] | None = N
         provs = ["wikimedia", "archive_org"]
         if ytdlp_ready:
             provs.append("ytdlp_editorial")
+        if has_pixabay:
+            provs.append("pixabay")
         if has_pexels:
             provs.append("pexels")
         return provs
@@ -117,6 +120,8 @@ def recommended_providers(category: str, capabilities: dict[str, Any] | None = N
         provs = ["archive_org"]
         if has_pexels:
             provs.insert(0, "pexels")
+        if has_pixabay:
+            provs.insert(0, "pixabay")
         return provs
     return []
 

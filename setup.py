@@ -129,6 +129,32 @@ def check_fleet(profile_dir=None) -> dict:
     }
 
 
+def _read_env(name: str) -> str:
+    val = os.environ.get(name, "").strip()
+    if val:
+        return val
+    env_file = ROOT / ".env"
+    if not env_file.is_file():
+        return ""
+    try:
+        for raw_line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            if k.startswith("export "):
+                k = k[7:].strip()
+            if k == name:
+                v = v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                return v.strip()
+    except OSError:
+        return ""
+    return ""
+
+
 def _read_skill_version() -> str:
     try:
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -191,13 +217,13 @@ def capabilities(profile_dir=None) -> dict:
             "zero_key_providers": ["archive_org", "wikimedia", "nasa_dvids", "ytdlp_editorial"],
             "ytdlp_ready": tools_present["yt-dlp"],
             "optional_key_providers": {
-                "pexels": bool(os.environ.get("PEXELS_API_KEY")),
-                "pixabay": bool(os.environ.get("PIXABAY_API_KEY")),
-                "coverr": bool(os.environ.get("COVERR_API_KEY")),
+                "pixabay": bool(_read_env("PIXABAY_API_KEY")),
+                "pexels": bool(_read_env("PEXELS_API_KEY")),
+                "coverr": bool(_read_env("COVERR_API_KEY")),
             },
         },
         "audio_library": {
-            "configured": bool(media_cfg.get("root")),
+            "configured": bool(media_cfg.get("root")) or bool(_read_env("SANSHENG_AUDIO_CATALOG")),
             "has_tool": bool(media_cfg.get("tool")),
         },
         "fleet": fleet_info,

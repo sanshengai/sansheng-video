@@ -35,6 +35,7 @@ from providers.base import (
 )
 from providers.nasa_dvids import NasaProvider
 from providers.pexels import PexelsOptionalProvider
+from providers.pixabay import PixabayOptionalProvider
 from providers.wikimedia import WikimediaProvider
 from providers.ytdlp_editorial import YtdlpEditorialProvider
 import query_planner as qp
@@ -61,6 +62,7 @@ def default_provider_registry() -> dict[str, Any]:
         "wikimedia": WikimediaProvider(),
         "nasa_dvids": NasaProvider(),
         "ytdlp_editorial": YtdlpEditorialProvider(),
+        "pixabay": PixabayOptionalProvider(),
         "pexels": PexelsOptionalProvider(),
     }
 

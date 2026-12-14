@@ -20,7 +20,8 @@
 | **Wikimedia Commons** | `providers/wikimedia.py` | 公共历史/地标/科学视频 + **最强真实历史照片库** | 零 Key |
 | **NASA / DVIDS** | `providers/nasa_dvids.py` | 航天发射、地球/科学实拍与重大公共史料高清视频/照片 | 零 Key |
 | **YouTube / B站官方频道 & Newsroom** | `providers/ytdlp_editorial.py` | 时事新闻、科技发布会、纪录片/影视评论短引（`yt-dlp` 章节/字幕定段局部拉流） | 零 Key（需本机 `yt-dlp`） |
-| **Pexels（可选）** | `providers/pexels.py` | 现代职场/城市通用空镜补充（无 Key 自动静默跳过，绝不阻塞） | 可选免费 Key |
+| **Pixabay（可选，推荐）** | `providers/pixabay.py` | 现代职场/城市通用实拍视频补充（免费商用 Pixabay License，自带 24h 缓存，无 Key 静默跳过） | 可选免费 Key（`PIXABAY_API_KEY`） |
+| **Pexels（可选）** | `providers/pexels.py` | 既有 Pexels Key 的现代实拍补充（无 Key 自动静默跳过，绝不阻塞） | 可选 Key（`PEXELS_API_KEY`） |
 
 ## 三、反向聚焦 G0–G4 闸门与全片簇化执行流
 

@@ -222,3 +222,59 @@ def test_conform_pillarbox_neutral_r3_direct_pass_and_edl_v2_grammar(tmp_path):
     gbad = compile_edl.check_media_grammar(edl)
     assert gbad["ok"] is False
     assert any(e["code"] == "ai_real_dissolve_forbidden" for e in gbad["errors"])
+
+
+def test_pixabay_provider_env_fallback_24h_cache_and_secret_redaction(tmp_path, monkeypatch):
+    from providers import base as pbase
+    from providers.pixabay import PixabayOptionalProvider
+
+    # Secret query redaction check
+    redacted = pbase.redact_secrets("https://pixabay.com/api/videos/?key=SECRET-12345&q=office")
+    assert "SECRET-12345" not in redacted
+    assert "key=***" in redacted
+
+    # Anti-example: missing env + missing .env returns unavailable & []
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+    missing_env = tmp_path / "missing.env"
+    p_empty = PixabayOptionalProvider(env_file=missing_env)
+    assert p_empty.available() is False
+    assert p_empty.search("modern office") == []
+
+    # Positive: reads from .env file cleanly, caches with secret-free key, returns HD R1 MP4
+    env_file = tmp_path / ".env"
+    env_file.write_text("# comment\nPIXABAY_API_KEY=fake-test-pixabay-token\n", encoding="utf-8")
+    p_ok = PixabayOptionalProvider(env_file=env_file)
+    assert p_ok.available() is True
+
+    calls = []
+    def _fake_get(url, **kwargs):
+        calls.append((url, kwargs))
+        return {
+            "hits": [
+                {
+                    "id": 998877,
+                    "pageURL": "https://pixabay.com/videos/id-998877/",
+                    "tags": "modern office, coding, laptop",
+                    "user": "DemoFilmer",
+                    "duration": 14,
+                    "videos": {
+                        "large": {"url": "https://cdn.pixabay.com/video/large.mp4", "width": 1920, "height": 1080, "thumbnail": "https://i.vimeocdn.com/t.jpg"},
+                        "medium": {"url": "https://cdn.pixabay.com/video/med.mp4", "width": 1280, "height": 720},
+                    },
+                }
+            ]
+        }
+
+    monkeypatch.setattr("providers.pixabay.http_get_json", _fake_get)
+    hits = p_ok.search("modern office", limit=2, cache_dir=tmp_path / "cache")
+    assert len(hits) == 1
+    assert hits[0].provider == "pixabay"
+    assert hits[0].rights_tier == "R1"
+    assert hits[0].width == 1920 and hits[0].height == 1080
+    assert calls[0][1]["cache_ttl_s"] == 86400
+    assert "fake-test-pixabay-token" not in str(calls[0][1]["cache_key"])
+
+    # Triage routes industrial_workplace & real_landmark_city to pixabay when key ready
+    cap = {"sourcing": {"ytdlp_ready": True, "optional_key_providers": {"pixabay": True, "pexels": False}}}
+    provs = triage.recommended_providers("industrial_workplace", capabilities=cap)
+    assert provs[0] == "pixabay"

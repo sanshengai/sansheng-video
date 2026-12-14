@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -13,8 +14,43 @@ from typing import Any
 import urllib.parse
 import urllib.request
 
+SKILL_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CACHE_DIR = Path.home() / ".cache" / "sansheng-video" / "sourcing"
 USER_AGENT = "sansheng-video-sourcing/1.0 (https://github.com/sanshengai/sansheng-video)"
+
+_SECRET_QUERY_RE = re.compile(r"([?&](?:key|api_key|apikey|token|access_token)=)[^&\s'\"]+", re.I)
+
+
+def redact_secrets(text: str) -> str:
+    """Redact credential query parameters before logging or raising errors."""
+    return _SECRET_QUERY_RE.sub(r"\1***", str(text or ""))
+
+
+def read_env_var(name: str, *, env_file: Path | None = None) -> str:
+    """Read an optional config/API key from os.environ first, falling back to gitignored skill .env."""
+    val = os.environ.get(name, "").strip()
+    if val:
+        return val
+    path = env_file if env_file is not None else (SKILL_ROOT / ".env")
+    if not path.is_file():
+        return ""
+    try:
+        for raw_line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            if k.startswith("export "):
+                k = k[7:].strip()
+            if k == name:
+                v = v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                return v.strip()
+    except OSError:
+        return ""
+    return ""
 
 # Hard R4 watermark/stock-preview domain denylist
 WATERMARK_DOMAIN_RE = re.compile(
@@ -45,15 +81,17 @@ def http_get_json(
     max_bytes: int = 6 * 1024 * 1024,
     cache_dir: Path | None = None,
     cache_ttl_s: int = 21600,
+    cache_key: str | None = None,
 ) -> dict[str, Any]:
     """HTTPS-only JSON GET with content-hashed caching and credential-safe redirect protection."""
     parts = urllib.parse.urlsplit(url)
     if parts.scheme != "https":
-        raise ValueError(f"HTTPS required: {url}")
+        raise ValueError(f"HTTPS required: {redact_secrets(url)}")
 
     cpath = None
     if cache_dir is not None:
-        cpath = Path(cache_dir) / (hashlib.sha256(url.encode("utf-8")).hexdigest() + ".json")
+        key_material = cache_key if cache_key is not None else url
+        cpath = Path(cache_dir) / (hashlib.sha256(key_material.encode("utf-8")).hexdigest() + ".json")
         if cpath.is_file() and (time.time() - cpath.stat().st_mtime) < cache_ttl_s:
             return json.loads(cpath.read_text(encoding="utf-8"))
 

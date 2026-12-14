@@ -1,19 +1,21 @@
 """Optional Pexels/Pixabay stock B-roll adapter (silently skipped when API keys are unconfigured)."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import urllib.parse
 
-from .base import DEFAULT_CACHE_DIR, SourcingCandidate, SourceProvider, http_get_json
+from .base import DEFAULT_CACHE_DIR, SourcingCandidate, SourceProvider, http_get_json, read_env_var
 
 
 class PexelsOptionalProvider(SourceProvider):
     name = "pexels"
     requires_key = True
 
+    def __init__(self, *, env_file: Path | None = None) -> None:
+        self._env_file = env_file
+
     def available(self) -> bool:
-        return bool(os.environ.get("PEXELS_API_KEY", "").strip())
+        return bool(read_env_var("PEXELS_API_KEY", env_file=self._env_file))
 
     def search(
         self,
@@ -24,7 +26,7 @@ class PexelsOptionalProvider(SourceProvider):
         cache_dir: Path | None = DEFAULT_CACHE_DIR,
         orientation: str = "landscape",
     ) -> list[SourcingCandidate]:
-        key = os.environ.get("PEXELS_API_KEY", "").strip()
+        key = read_env_var("PEXELS_API_KEY", env_file=self._env_file)
         if not key or media_kind != "video" or not query.strip():
             return []
         url = "https://api.pexels.com/videos/search?" + urllib.parse.urlencode({

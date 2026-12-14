@@ -2,6 +2,12 @@
 
 ## [未发布]
 
+新增免费可商用的 Pixabay Video API 可选寻源插件与 `.env` 自动加载能力，使配置了免费 `PIXABAY_API_KEY`（或既有 `PEXELS_API_KEY`）的用户无需导出全局环境变量即可开箱解锁现代办公/城市实拍补充通道，与 `4.2.0` 完全向后兼容。
+
+**新增**
+- **Pixabay Video API 可选寻源插件（`scripts/providers/pixabay.py`、`scripts/source_fulfill.py`、`scripts/source_triage.py`）**：接入免费商用 `https://pixabay.com/api/videos/`（R1 Pixabay License），默认遵循官方 24 小时本地缓存且缓存键与错误日志严格剥离密钥，优选 ≤1080p 高清 MP4 并按横竖画幅过滤。
+- **Skill 根 `.env` 自动回退加载（`setup.py`、`scripts/providers/base.py`）**：环境变量优先、缺失时自动读取 gitignored `.env` 中的可选 Key 与 `SANSHENG_AUDIO_CATALOG` 路径，避免不同终端/会话重复导出。
+
 ## [4.2.0] -- 2026-12-14
 
 面向「高价值实证网络寻源 + 精简耐用本地音频库 + 混合媒介统一时间线」的兼容能力全面升级：在 100% 向后兼容既有 `4.1.0` 三线引擎与全部 356 项旧单测（全仓扩展至 371 项单测）的前提下，新增统一整数帧生产计划 IR、反向聚焦型零 Key 寻源与长片自动定段引擎、全自动中性五级版权总账、公开仓 UCS-Lite 音频引擎与节拍循环拼接器、稀疏 Alpha 叠加渲染器及统一 `svideo` CLI 门面。
