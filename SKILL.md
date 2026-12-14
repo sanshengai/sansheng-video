@@ -18,12 +18,13 @@ metadata:
 
 | 主线 | 适用场景 | 主手册 | 按需专项 |
 |---|---|---|---|
-| **路线 A · AI 生成视频** | 逐镜短片、动漫短剧、绘本/历史动画、参考片复刻与换品换人（Google Flow / Muse / Grok / 开源云 GPU / Seedance / 可灵 / Veo / Sora 等） | [ai-video.md](references/ai-video.md)、[ai-adapters.md](references/ai-adapters.md) | 复刻换品加读 [remake-swap.md](references/remake-swap.md)；多渠道并行与多窗隔离加读 [production-ops.md](references/production-ops.md) |
-| **路线 B · 代码与数理动画** | 文章/课程转视频、产品宣传片、真实网页演示、数理化公式与几何动画 | [code-animation.md](references/code-animation.md) | 数理推导与 ManimGX 混血双引擎加读 [stem-animation.md](references/stem-animation.md) |
+| **路线 A · AI 生成视频** | 逐镜短片、动漫短剧、绘本/历史动画、参考片复刻与换品换人（Google Flow / Muse / Grok / 开源云 GPU / Seedance / 可灵 / Veo / Sora 等） | [ai-video.md](references/ai-video.md)（含明亮通透与宽景默认）、[ai-adapters.md](references/ai-adapters.md) | 转场设计与穿插编排见 [transitions.md](references/transitions.md)；复刻换品见 [remake-swap.md](references/remake-swap.md)；多渠道并行与多窗隔离见 [production-ops.md](references/production-ops.md) |
+| **路线 B · 代码与数理动画** | 文章/课程转视频、产品宣传片、真实网页演示、科普图解、数理化公式与几何动画 | [code-animation.md](references/code-animation.md) | 段落级科普图解与单舞台原语加读 [explainer-motion.md](references/explainer-motion.md)；数理推导与 ManimGX 混血双引擎加读 [stem-animation.md](references/stem-animation.md) |
 | **路线 C · 真实媒体剪辑** | 真人口播、录屏演示、实拍 B-roll 剪辑、补音、调色与多画幅改版 | [media-edl.md](references/media-edl.md) | — |
 
 3. **共享正交底座（仅在对应阶段按需读取，单真源零重复）**：
-   - 制作单模板与全包唯一数字标准（帧率 / 响度 / 安全区 / 读速 / 转场）→ [standards.md](references/standards.md)
+   - 制作单模板与全包唯一数字标准（帧率 / 响度 / 安全区 / 读速 / 转场时长）→ [standards.md](references/standards.md)
+   - 生成期/分镜级 12 种转场工具箱、分题材选型与穿插编排纪律 → [transitions.md](references/transitions.md)
    - 声音分工、Profile 素材库、在线 CC 音效/素材与便携 TTS CLI → [audio-and-media.md](references/audio-and-media.md)
    - 封面、在线流媒体导出、浅层打包与干净上下文独立评审 → [delivery-and-qa.md](references/delivery-and-qa.md)
 

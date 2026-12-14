@@ -136,6 +136,18 @@ def package(source, destination):
         if subtitles:
             report['subtitles'] = subtitles
             report['files'].update(subtitle_hashes)
+        if spec.get("build_meta"):
+            bm_src = (source.parent / spec["build_meta"]).resolve()
+            if not bm_src.is_file() or bm_src.suffix.lower() != ".json":
+                raise ValueError("build_meta must be an existing JSON file")
+            bm_data = json.loads(bm_src.read_text(encoding="utf-8"))
+            if not isinstance(bm_data, dict):
+                raise ValueError("build_meta must be a JSON object")
+            shutil.copy2(bm_src, staging / "build_meta.json")
+            report["build_meta"] = "build_meta.json"
+            if bm_data.get("visual_rev"):
+                report["visual_rev"] = str(bm_data["visual_rev"])
+            report["files"]["build_meta.json"] = digest(staging / "build_meta.json")
         (staging / "delivery.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
         online = "\n".join(urls) or "无线上地址（尚未上传）"
         (staging / "说明.md").write_text(

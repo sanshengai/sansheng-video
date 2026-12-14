@@ -24,4 +24,20 @@ Original project code and instructions are MIT. Adapted portions below retain th
 
 ## Method-only credits
 
-Workflow design also drew conceptual inspiration from open community write-ups on structured video direction, clean-context film review, STEM visualization, and Blender-to-Omni 3D spatial guidance (including Xilo, Openverse/Pexels public APIs, and public creator notes). No third-party media, prompts, music, or fonts are bundled.
+Workflow design also drew conceptual inspiration from open community write-ups on structured video direction, clean-context film review, STEM visualization, and Blender-to-Omni 3D spatial guidance (including Xilo, Openverse/Pexels public APIs, and public creator notes).
+
+In v4.1.0, paragraph-level explainer staging (`references/explainer-motion.md`), clean-room deterministic stage primitives (`scripts/explainer_kit.py`), and multi-beat layout/motion gates (`scripts/audit_svg_dom_layout.mjs`) were independently implemented in MIT-licensed code with conceptual inspiration from the following open-source repositories (no third-party source files, runtime libraries, fonts, media, or prompts are redistributed):
+
+- `iart-ai/explainer-video-skills` (`9daaea469961`, MIT) — single-stage spatial continuity, 80% safe-frame sizing, 5-step progressive disclosure, outline-then-fill, and 2D painter-ordered SVG isometric shading.
+- `charlie947/motion-graphics-skills` (`229022ebca76`, MIT) — shared-element transformation continuity, origin ghost outlines, bracket-snap framing, and flowing-path arrival response rings.
+- `PHANTOMTONYT/motion-design-skills` (`1aba2ac2e1af`, MIT) — Reads Sheet 1-read-per-beat discipline, deferred SVG `marker-end` attachment, dynamic `yMax(t)` chart axis rescaling, and scoped 3-seed SVG line-boil.
+- `wzwailr/creating-explainer-videos-skill` (`68f7a06b7bad`, MIT) — knowledge-topology visual grammar routing, cue-to-action coverage & anti-placeholder checks, and caption safe-zone enforcement.
+- `juliuschun/svg-animation` (`da6187704e23`, MIT) — explicit blocked-flow causal state contrast (carrier stops before closed gate while downstream remains dormant).
+- `BusyBee3333/animated-explainer-skills` (`c1dd704`, MIT) — sequential occupancy, VO-sync enum-dump/early-payoff diagnostics, and 0.5s temporal overlap auditing with explicit `data-ovl-ok` allowlists.
+- `geeklee/srt-whiteboard-animation` (`696a724`, MIT) — paragraph-granularity scene grouping, narrative-role beat order, and future-element reveal mask invariants.
+- `artemnovitckii/claude-animation-skills` (`MIT`) — true-to-scale flat-vector stacking, directional crescent shading, Mulberry32 deterministic PRNG, and SVG pivot-shift avoidance.
+- `Barty-Bart/motion-graphics` (`MIT`) — closed-form damped harmonic spring camera math, staggered text-swap anti-ghosting, hidden-scene font preloading, and `will-change: transform` scale-blur avoidance.
+- `heygen-com/hyperframes` & `heygen-com/hyperframes-community-skills` (`Apache-2.0`, methodology reference only) — quantized `stepEase` frame-stepping over smooth camera, timeline event-density dead-air gating, nested-wrapper velocity overlap, and no-idle-wobble discipline.
+- `Tejashmakwana/motionmaxxing` (`8c8ec0f`, `Apache-2.0`, methodology reference only) — seam handoff devices and objective static-stretch diagnostics.
+
+No third-party media, prompts, music, or fonts are bundled.

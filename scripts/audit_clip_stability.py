@@ -78,6 +78,70 @@ def probe_video_duration(video_path: Path) -> float | None:
     return val if math.isfinite(val) and val > 0 else None
 
 
+DEFAULT_KEYFRAME_EXPOSURE = {
+    "mean_min": 0.34,
+    "p95_min": 0.70,
+    "dark_frac_max": 0.35,
+    "clip_frac_max": 0.12,
+    "lowkey_p95_min": 0.52,
+}
+
+
+def exposure_stats(image_path: Path, *, size: tuple[int, int] = (160, 90)) -> dict:
+    """Compute normalized [0..1] grayscale exposure statistics for a keyframe PNG/JPG/WebP."""
+    from PIL import Image
+    import numpy as np
+
+    im = Image.open(image_path).convert("RGB").resize(size)
+    arr = np.asarray(im, dtype=np.float32) / 255.0
+    lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+    return {
+        "mean": round(float(lum.mean()), 4),
+        "p05": round(float(np.percentile(lum, 5)), 4),
+        "p50": round(float(np.percentile(lum, 50)), 4),
+        "p95": round(float(np.percentile(lum, 95)), 4),
+        "dark_frac": round(float((lum < 0.18).mean()), 4),
+        "clip_frac": round(float((lum > 0.98).mean()), 4),
+    }
+
+
+def judge_exposure(
+    stats: dict,
+    *,
+    intent: str = "bright",
+    thresholds: dict | None = None,
+) -> dict:
+    """Classify keyframe exposure as OK | UNDEREXPOSED | MUDDY | CLIPPED | LOWKEY_NO_KEY."""
+    if not isinstance(stats, dict) or not stats:
+        return {"status": "UNMEASURED", "ok": False, "why": ["empty exposure stats"]}
+    th = {**DEFAULT_KEYFRAME_EXPOSURE, **(thresholds or {})}
+    why: list[str] = []
+    if str(intent).lower() in ("low-key", "low_key", "dark"):
+        if float(stats.get("p95", 0.0)) < th["lowkey_p95_min"]:
+            return {
+                "status": "LOWKEY_NO_KEY",
+                "ok": False,
+                "why": [f"p95={stats.get('p95')} < {th['lowkey_p95_min']} (no readable illuminated subject key light)"],
+            }
+        return {"status": "OK", "ok": True, "why": []}
+
+    mean_v = float(stats.get("mean", 0.0))
+    p95_v = float(stats.get("p95", 0.0))
+    dark_f = float(stats.get("dark_frac", 0.0))
+    clip_f = float(stats.get("clip_frac", 0.0))
+    if mean_v < th["mean_min"] or dark_f > th["dark_frac_max"]:
+        if mean_v < th["mean_min"]:
+            why.append(f"mean={mean_v:.3f} < {th['mean_min']}")
+        if dark_f > th["dark_frac_max"]:
+            why.append(f"dark_frac={dark_f:.3f} > {th['dark_frac_max']}")
+        return {"status": "UNDEREXPOSED", "ok": False, "why": why}
+    if p95_v < th["p95_min"]:
+        return {"status": "MUDDY", "ok": False, "why": [f"p95={p95_v:.3f} < {th['p95_min']} (flat/grey highlights)"]}
+    if clip_f > th["clip_frac_max"]:
+        return {"status": "CLIPPED", "ok": False, "why": [f"clip_frac={clip_f:.3f} > {th['clip_frac_max']} (blown highlights)"]}
+    return {"status": "OK", "ok": True, "why": []}
+
+
 def analyze_clip_metrics(
     *,
     lums: list[float],
@@ -89,6 +153,7 @@ def analyze_clip_metrics(
     actual_duration_s: float | None = None,
     max_lum_drift: float = 4.0,
     locked_still: bool = False,
+    min_median_luma: float = 0.0,
 ) -> dict:
     """Classify clip usability and recommend a 0.25s-aligned trim window."""
     if actual_duration_s is not None:
@@ -156,7 +221,7 @@ def analyze_clip_metrics(
                             f"locked rock-steady across {settle_start:.2f}--{win_e:.2f}s."
                         ),
                     }
-        return {
+        res = {
             "status": "PASS",
             "usable": True,
             "recommended_start": win_s,
@@ -164,6 +229,15 @@ def analyze_clip_metrics(
             "usable_duration": win_dur,
             "reason": f"Luminance drift {full_drift:.2f} <= {max_lum_drift:.2f} across {win_s:.2f}--{win_e:.2f}s.",
         }
+        if min_median_luma > 0 and lums:
+            sorted_l = sorted(lums)
+            med = sorted_l[len(sorted_l) // 2]
+            res["median_luma"] = round(med, 2)
+            if med < min_median_luma:
+                res["status"] = "UNDEREXPOSED_CLIP"
+                res["usable"] = False
+                res["reason"] = f"Median clip luminance {med:.2f} is below required min_median_luma {min_median_luma:.2f}."
+        return res
 
     # Try rescuing by trimming initial settle (e.g. 1.5s) or tail dip (e.g. 8.0s)
     candidates = [
@@ -251,11 +325,14 @@ def sample_video_metrics(
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Audit generated clip stability and recommend 0.25s-aligned trim windows.")
-    ap.add_argument("input", type=Path, help="Video file (.mp4) or JSON metrics file ({lums, maes, cuts_s})")
+    ap = argparse.ArgumentParser(description="Audit generated clip stability, keyframe exposure, and trim windows.")
+    ap.add_argument("input", type=Path, help="Video file (.mp4), keyframe image (--keyframe), or JSON metrics file")
+    ap.add_argument("--keyframe", action="store_true", help="Audit a still keyframe image for exposure stats.")
+    ap.add_argument("--intent", default="bright", choices=["bright", "low_key"], help="Expected exposure intent for --keyframe.")
     ap.add_argument("--min-duration", type=float, default=5.0, help="Required usable duration in seconds.")
     ap.add_argument("--cap", type=float, default=9.0, help="Hard end-time cap in seconds (default 9.0 for 10s I2V).")
     ap.add_argument("--max-lum-drift", type=float, default=4.0, help="Max allowed luminance range within usable window.")
+    ap.add_argument("--min-median-luma", type=float, default=0.0, help="Optional [0..255] median luminance floor for bright clips.")
     ap.add_argument("--locked-still", action="store_true", help="Enable strict initial-settle trim rescue for locked stills.")
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args(argv)
@@ -263,6 +340,16 @@ def main(argv: list[str] | None = None) -> int:
     if not args.input.is_file():
         print(f"Input not found: {args.input}", file=sys.stderr)
         return 2
+
+    if args.keyframe:
+        stats = exposure_stats(args.input)
+        verdict = judge_exposure(stats, intent=args.intent)
+        payload = {"file": str(args.input), "intent": args.intent, "stats": stats, **verdict}
+        if args.as_json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(f"{verdict['status']}: mean={stats['mean']:.3f} p95={stats['p95']:.3f} dark={stats['dark_frac']:.3f} clip={stats['clip_frac']:.3f}")
+        return 0 if verdict["ok"] else 1
 
     actual_duration_s: float | None = None
     if args.input.suffix.lower() == ".json":
@@ -292,6 +379,7 @@ def main(argv: list[str] | None = None) -> int:
         actual_duration_s=actual_duration_s,
         max_lum_drift=args.max_lum_drift,
         locked_still=args.locked_still,
+        min_median_luma=args.min_median_luma,
     )
     if actual_duration_s is not None:
         res["actual_duration"] = round(actual_duration_s, 4)

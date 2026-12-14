@@ -2,6 +2,18 @@
 
 ## [未发布]
 
+引入「明亮通透 + 宽景优先」中性摄影策略门禁、「段落级单舞台科普图解」确定性动效原语引擎、多节拍时间采样 DOM 审计、生成期 12 种转场选型与穿插编排指南，以及中立构建溯源戳记（支持看板新旧 Skill A/B 评估），对既有 `4.0.0` 工程与已确认通用系列模板保持 100% 向后兼容。
+
+**新增**
+- **段落级科普图解导演手册与零依赖原语引擎（`references/explainer-motion.md`、`scripts/explainer_kit.py`）**：确立「段落五问 + Reads Sheet + 持续单舞台 + 五步因果披露 + 四大知识拓扑语法路由」；发射零外部依赖的 `explainer-kit.js`（仅依赖本地 GSAP core），提供 JS 属性 `setter` 时钟驱动（`EX.bindClock` + `lazy: false`，兼容 HyperFrames 与静默 `tl.seek`）、`StageCamera2D`（禁 `will-change: transform` 防缩放糊字）、延迟 `marker-end` 描边、因果/阻断粒子流与到达响应环、基于 WCAG 相对亮度反解的两级 Focus+Context（`min_text_alpha`）、先描轮廓后填色、动态圈注/荧光扫刷/取景框、幽灵原位轮廓、30° 画家序纯 2D 等距块、新月球体与局部 3-seed 手绘微沸，以及支持双向句覆盖、阻断因果不变量与反占位词校验的 `stage-plan/1` 校验器 `lint-plan`。
+- **AI 视频默认明亮通透与宽景优先策略（`references/ai-video.md`、`scripts/assemble_shot_requests.py`、`scripts/lint_video_prompt.py`、`scripts/audit_clip_stability.py`）**：新增可选 `locks.visual_policy`（`bright_clear` + `wide_first`）及显式夜景/微观特写豁免字段；新增序列级宽景配比、连续特写连击与暗调占比门禁 `lint_shot_sequence()`；新增首帧像素曝光统计 `audit_clip_stability.py --keyframe` 与成片中位亮度下限 `--min-median-luma`。
+- **生成期 12 种转场工具箱、分题材选型与穿插编排门禁（`references/transitions.md`、`scripts/lint_video_prompt.py`、`scripts/assemble_shot_requests.py`）**：系统沉淀匹配类（形状/动作/视线/方向）、遮挡类（前景遮挡/推到全黑/甩镜/过曝闪白）与一镜类（穿窗/走进画里/首尾帧变形/时间流逝）12 种生成前成对设计转法、分题材主配比矩阵与四条防眩晕穿插铁律；新增可选 `transition_intent` 机检门禁（放行显式 `push_to_black`、拦截 `time_lapse` 运镜与 `whip_pan` 固定机位冲突、预警相邻双强动感转场堆叠与缺 `end_frame` 的首尾帧转场）。
+- **多节拍时间采样 DOM/SVG 审计（`scripts/audit_svg_dom_layout.mjs`）**：新增隐藏字体预热、同页面复用多时刻 `tl.seek(t, false)` 采样（`--sample-times auto|<csv>`）、完整祖先可见性判定、`data-ovl-ok` 合法重叠白名单，以及可选 `--explainer-gates` 字幕安全区（`y <= 0.86H`）与 `> 3.8s` 死水窗口审计。
+- **中性构建溯源戳记与公开卫生增强（`scripts/provenance.py`、`scripts/package_delivery.py`、`tests/test_public_hygiene.py`、`THIRD_PARTY_NOTICES.md`）**：新增 `sansheng-video/build-meta/v1` 溯源戳与新旧代际分类器支持看板零返工 A/B 评估；扩展公开仓库卫生扫描至 `.html/.css/.svg` 并增加哈希私有名拦截；增补方法论致谢清单。
+
+**修复**
+- **修复 `lint_video_prompt.py` 光线冲突假阳性/假阴性及整表 CLI 识别**：统一在检测前剥离否定从句并合并首帧与光线作用域（`no night, bright daylight` 不再误报，`first_frame="night"` 配 `light="bright daylight"` 精准拦截）；CLI 自动识别 `{"locks": ..., "shots": [...]}` 整表结构并执行序列检查。
+
 ## [4.0.0] -- 2026-12-14
 
 面向多渠道并行出片与多窗口防冲突的架构级重构：确立「默认整单元同源锁定 + 零常驻 SQLite WAL 租约账本 + 三道确定性来源门禁」，在不启动任何后台常驻守护进程的前提下，同时拉满多类 AI 视频后端吞吐并阻断跨窗抢占与同集暗混画风。

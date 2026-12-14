@@ -299,6 +299,50 @@ def request(shot, locks, segments, style="default"):
     return "\n".join(lines)
 
 
+BRIGHT_CLEAR_KEYFRAME = (
+    "Bright, evenly exposed natural daylight or clear diffused interior light; "
+    "open shadow detail, airy and clean, never dim or muddy."
+)
+DARK_READABLE_KEYFRAME = (
+    "Controlled night or darkroom exposure with clear dedicated key/rim fill light separating "
+    "the main subject from dark surroundings, crisp readable contours, never crushed black."
+)
+WIDE_FRAMING_CLAUSE = {
+    "extreme-wide": "Extreme-wide establishing view showing the full environment and spatial context clearly.",
+    "wide": "Wide establishing view showing the whole subject and its surroundings with clear spatial relations.",
+    "medium-wide": "Medium-wide view framing the complete subject together with its immediate physical context.",
+}
+
+
+def _resolve_visual_policy_clauses(shot: dict, locks: dict, *, for_video: bool) -> tuple[str, str]:
+    """Return (light_clause, framing_clause) when locks.visual_policy is explicitly enabled; empty otherwise."""
+    pol = locks.get("visual_policy") if isinstance(locks.get("visual_policy"), dict) else None
+    if not pol:
+        return "", ""
+    exp_pol = str(pol.get("exposure") or pol.get("lighting_policy") or "neutral").strip().lower()
+    frm_pol = str(pol.get("framing") or pol.get("framing_policy") or "neutral").strip().lower()
+    vis = shot.get("visual") if isinstance(shot.get("visual"), dict) else {}
+    intent = str(shot.get("exposure_intent") or vis.get("exposure") or "").strip().lower()
+    is_dark = bool(shot.get("allow_dark")) or intent in ("low-key", "low_key", "dark")
+
+    light_clause = ""
+    if exp_pol in ("bright_clear", "bright"):
+        if for_video:
+            light_clause = (
+                "Keep controlled dark exposure steady with clear key/rim light on the subject."
+                if is_dark else "Exposure stays bright, clean, and steady."
+            )
+        else:
+            light_clause = DARK_READABLE_KEYFRAME if is_dark else BRIGHT_CLEAR_KEYFRAME
+
+    framing_clause = ""
+    if not for_video and frm_pol in ("wide_first", "wide-first", "context_first"):
+        from lint_video_prompt import classify_shot_size
+        sz = classify_shot_size(shot) or "medium-wide"
+        framing_clause = WIDE_FRAMING_CLAUSE.get(sz, "")
+    return light_clause, framing_clause
+
+
 def compile_request(shot, locks, segments, style="default", profile="legacy"):
     """Compile an IR shot into a model-ready prompt according to `profile`."""
     if profile == "i2v-continuous":
@@ -315,6 +359,7 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
 
     if profile == "keyframe":
         style_txt = format_style(locks["style"][style], for_video=False)
+        vp_light, vp_frame = _resolve_visual_policy_clauses(shot, locks, for_video=False)
         full_chars = []
         for c in shot.get("characters", []):
             cname = locks.get("names", {}).get(c, c.upper())
@@ -326,10 +371,12 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
             f"World: {sentence(locks['worlds'][world])}",
             f"Style: {sentence(style_txt)}",
         ]
-        if shot.get("light"):
-            lines.append(f"Light: {sentence(shot['light'])}")
-        if shot.get("composition"):
-            lines.append(f"Composition: {sentence(shot['composition'])}")
+        light_val = " ".join(p for p in (sentence(shot["light"]) if shot.get("light") else "", vp_light) if p).strip()
+        if light_val:
+            lines.append(f"Light: {light_val}")
+        comp_val = " ".join(p for p in (sentence(shot["composition"]) if shot.get("composition") else "", vp_frame) if p).strip()
+        if comp_val:
+            lines.append(f"Composition: {comp_val}")
         if full_chars:
             lines.append("Characters: " + "; ".join(full_chars) + ".")
         extra_guard = (shot.get("guard") or "").strip().rstrip(".")
@@ -547,6 +594,16 @@ def shot_dict_for_lint(shot, locks, segments, style="default", profile="legacy")
     start_txt = shot.get("first_frame") or ""
     if profile in ("legacy", "muse-t2v", "flow-t2v", "keyframe"):
         start_txt = f"{locks['worlds'][world]} {start_txt}".strip()
+    vp_meta = {
+        k: shot[k]
+        for k in (
+            "locked_still", "architectural_lock", "shot_size", "framing", "size", "visual",
+            "exposure_intent", "exposure_reason", "allow_dark", "dark_reason",
+            "framing_reason", "closeup_reason", "scale_role", "hook_insert",
+            "transition_intent", "end_frame", "last_frame",
+        )
+        if k in shot
+    }
     if profile == "keyframe":
         return {
             "id": shot["id"],
@@ -557,6 +614,7 @@ def shot_dict_for_lint(shot, locks, segments, style="default", profile="legacy")
             "guard": shot.get("guard") or "",
             "indoor": shot.get("indoor"),
             "no_speech": False,
+            **vp_meta,
         }
     is_flow = profile in ("flow-i2v", "flow-r2v", "flow-t2v")
     has_dialogue = bool((shot.get("dialogue") or "").strip())
@@ -572,6 +630,7 @@ def shot_dict_for_lint(shot, locks, segments, style="default", profile="legacy")
         "audio": _flow_audio_line(shot) if is_flow else (_audio_line(shot) if profile != "grok-r2v" else (shot.get("ambience") or "")),
         "indoor": shot.get("indoor"),
         "no_speech": (not has_dialogue) if (profile == "grok-r2v" or is_flow) else True,
+        **vp_meta,
     }
     if is_flow:
         out["ref_count"] = len(shot.get("refs") or [])
@@ -641,6 +700,21 @@ def main():
 
     lint_errors = []
     if args.lint:
+        has_vp = isinstance(locks.get("visual_policy"), dict)
+        has_tr = any(isinstance(s, dict) and s.get("transition_intent") for s in data["shots"])
+        if has_vp or has_tr:
+            from lint_video_prompt import lint_shot_sequence
+            vp = locks.get("visual_policy") if has_vp else None
+            seq_rows = [
+                shot_dict_for_lint(s, locks, segments, args.style, all_resolved_profiles[s["id"]])
+                for s in data["shots"]
+            ]
+            for issue in lint_shot_sequence(seq_rows, visual_policy=vp, locked=bool((vp or {}).get("strict"))):
+                tag = issue.get("shot_id") or "_sequence"
+                if issue["severity"] == "error":
+                    lint_errors.append(f"{tag} ({issue['code']}): {issue['message']}")
+                elif issue["severity"] == "warning":
+                    print(f"[LINT WARN] {tag} ({issue['code']}): {issue['message']}", file=sys.stderr)
         for s in shots:
             eff_prof = resolved_profiles[s["id"]]
             issues = check_backend_capability(s, eff_prof)
@@ -653,6 +727,8 @@ def main():
             for issue in issues:
                 if issue["severity"] == "error":
                     lint_errors.append(f"{s['id']} ({issue['code']}): {issue['message']}")
+                elif issue["severity"] == "warning":
+                    print(f"[LINT WARN] {s['id']} ({issue['code']}): {issue['message']}", file=sys.stderr)
         if lint_errors:
             for err in lint_errors:
                 print(f"[LINT ERROR] {err}", file=sys.stderr)

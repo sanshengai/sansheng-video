@@ -1,6 +1,6 @@
 # 路线 A · AI 生成视频流水线与提示词契约
 
-> 适用场景：逐镜 AI 短片、漫剧、绘本/历史动画、参考片复刻与换品换人。各后端选模与硬边界见 [ai-adapters.md](ai-adapters.md)；多渠道并行与多窗隔离见 [production-ops.md](production-ops.md)；复刻换品见 [remake-swap.md](remake-swap.md)。
+> 适用场景：逐镜 AI 短片、漫剧、绘本/历史动画、参考片复刻与换品换人。各后端选模与硬边界见 [ai-adapters.md](ai-adapters.md)；多渠道并行与多窗隔离见 [production-ops.md](production-ops.md)；生成期转场设计与穿插编排见 [transitions.md](transitions.md)；复刻换品见 [remake-swap.md](remake-swap.md)。
 
 ## 一、核心心智模型：首帧锁静态，视频写「画面 + 声音」正向双层简报
 
@@ -24,6 +24,14 @@
 
 - **先小样后放量**：新画风或新后端先跑 2–3 镜高风险样本验通首帧锁合、音画与过审率再整集放量；长片无对白靠「大景尺度 → 中景关系 → 特写物理」交替呼吸。
 - **默认整单元同源，并行靠整单元分流**：同一单元只维护一份 `shots.json`，但不同模型家族在色彩、运动与原生采样率上差异明显，默认整单元由 `unit.json` 锁定单一后端家族（多渠道加速走**整集横向分流**而非同集混拼；仅当制作单明确区分镜头角色如对白 vs 空镜时，启用 `role-partitioned` 并由 `assemble_shot_requests.py --unit --lint` 全表拦截）。细节见 [production-ops.md](production-ops.md)。
+
+## 二（续）、画面默认：明亮通透与宽景优先（可显式豁免）
+
+科普、课程、机制演示与日常纪实类项目推荐启用 `locks.visual_policy`（`{"exposure": "bright_clear", "framing": "wide_first", "max_close_ratio": 0.30}`），把「明亮通透 + 宽景建立空间」前移到首帧、编译与像素质检：
+
+1. **默认明亮通透，暗调须显式豁免并带主体补光**：未声明豁免时，首帧与 I2V 锚定明亮自然日光或均匀通透室内光，暗部干净有细节；仅当剧情或物理事实硬需夜景/暗室时，单镜显式声明 `exposure_intent: "low_key"`（或 `allow_dark: true`）及 `exposure_reason`，且提示词必须给出照亮主体的明确主光/轮廓光（防死黑发灰），全片暗调镜占比建议 ≤ 20%。
+2. **默认全景/中远景优先，微观特写须带参照并回归**：知识阐述优先用 `wide` / `medium-wide` 把作用源、路径与环境同框，杜绝逐词字面切特写导致眩晕；仅在原尺度看不清的微观验证瞬间使用 `close / extreme-close / macro`，须写 `framing_reason` 并在随后回归宽景重建空间坐标（冷开钩子镜可标 `hook_insert: true`）。
+3. **机检分级不误杀**：未启用 `locks.visual_policy` 时旧镜头表保持零变动；启用后 `lint_video_prompt.py` 剥离否定从句并跳过色名/专名停用词（如 `dark matter`、`dark blue`），对未豁免暗调、超标近景比与连续无理由特写精准告警/阻断；首帧可用 `audit_clip_stability.py --keyframe` 核查曝光分布。
 
 ## 三、四层混合声音架构
 

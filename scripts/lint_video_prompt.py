@@ -58,8 +58,8 @@ NIGHT_LIGHT_RE = re.compile(
 )
 DUSK_LIGHT_RE = re.compile(r"\b(?:dusk|twilight|sunset|evening\s+sky)\b", re.I)
 DAY_LIGHT_RE = re.compile(
-    r"\b(?:bright\s+daylight|broad\s+daylight|midday|noon|late\s+morning|early\s+morning|"
-    r"morning\s+sun(?:light)?|morning\s+light|afternoon\s+sun(?:light)?|bright\s+sunlight|"
+    r"\b(?:bright\s+(?:morning\s+|afternoon\s+)?daylight|broad\s+daylight|midday|noon|late\s+morning|early\s+morning|"
+    r"morning\s+(?:sun(?:light)?|daylight|light)|afternoon\s+(?:sun(?:light)?|daylight)|bright\s+sunlight|"
     r"daytime|bright\s+government\s+hall|sunlit\s+(?:morning|afternoon|courtyard|room|hall|desk|table|window))\b",
     re.I,
 )
@@ -530,7 +530,10 @@ def _word_count(text: str) -> int:
 
 def _check_light_conflict(light_text: str, raw_light_scope: str) -> list[dict]:
     findings: list[dict] = []
-    target = light_text or raw_light_scope
+    # Combine both light and start/first_frame scope, stripping negated clauses first so
+    # "no night, bright daylight" does not false-flag while {"first_frame":"night","light":"bright daylight"} catches.
+    combined_scope = " ".join(p for p in (raw_light_scope, light_text) if p).strip()
+    target = strip_negated_clauses(combined_scope)
     if not target:
         return findings
     has_night = bool(NIGHT_LIGHT_RE.search(target))
@@ -544,7 +547,7 @@ def _check_light_conflict(light_text: str, raw_light_scope: str) -> list[dict]:
         })
         return findings
     if light_text and ";" in light_text:
-        clauses = [c.strip() for c in light_text.split(";") if c.strip()]
+        clauses = [strip_negated_clauses(c.strip()) for c in light_text.split(";") if c.strip()]
         if len(clauses) >= 2:
             cats = []
             for c in clauses:
@@ -559,6 +562,320 @@ def _check_light_conflict(light_text: str, raw_light_scope: str) -> list[dict]:
                     "code": "light_conflict",
                     "severity": "error",
                     "message": "Light field contains semicolon-separated clauses with conflicting periods.",
+                })
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# Bright-clear exposure & wide-first framing sequence gates (opt-in via locks.visual_policy)
+# ---------------------------------------------------------------------------
+
+DARK_TOPIC_STOPWORDS_RE = re.compile(
+    r"\b(?:dark\s+(?:matter|energy|chocolate|roast|blue|green|brown|wood|walnut|oak|gray|grey|red|purple|indigo|navy|slate|iron|cast[- ]iron|coffee|tea|soil|stone|fabric|coat|sweater|jacket|hair|eyes|suit|dress|leaves|foliage|glass|bottle|pot|wok)|"
+    r"close\s+the\s+\w+|full[- ]frame)\b",
+    re.I,
+)
+DARK_CUE_RE = re.compile(
+    r"\b(?:dim|dimly|gloomy|murky|moody|low[- ]key|pitch[- ]dark|pitch[- ]black|near[- ]darkness|"
+    r"underexposed|underlit|deep\s+blacks?|crushed\s+blacks?|shadowy|noir|chiaroscuro|silhouetted?)\b|"
+    r"(?:昏暗|阴暗|幽暗|灰暗|暗沉|漆黑|死黑|低照度|暗调)",
+    re.I,
+)
+SUBJECT_KEY_LIGHT_RE = re.compile(
+    r"\b(?:key\s+light|rim\s+light|fill\s+light|illuminat\w*|lit\s+by|moonlight\s+on|lamp\s+illuminat\w*|"
+    r"flashlight|headlamp|side\s+fill|backlit\s+contour|readable\s+(?:subject|contour)|clear\s+subject)\b|"
+    r"(?:主光|补光|轮廓光|侧光|手电光|背光照明|照亮|清晰可辨)",
+    re.I,
+)
+
+SHOT_SIZE_MAP: dict[str, str] = {
+    "extreme-wide": "extreme-wide", "extreme_wide": "extreme-wide", "aerial": "extreme-wide",
+    "大全景": "extreme-wide", "航拍": "extreme-wide", "大远景": "extreme-wide",
+    "wide": "wide", "establishing": "wide", "long": "wide", "远景": "wide", "全景": "wide",
+    "medium-wide": "medium-wide", "medium_wide": "medium-wide", "中远景": "medium-wide", "中全景": "medium-wide",
+    "medium": "medium", "mid": "medium", "中景": "medium",
+    "close": "close", "close-up": "close", "close_up": "close", "medium-close": "close", "medium_close": "close", "近景": "close",
+    "extreme-close": "extreme-close", "extreme_close": "extreme-close", "extreme-close-up": "extreme-close", "特写": "extreme-close", "大特写": "extreme-close",
+    "macro": "macro", "微距": "macro",
+    "insert": "insert", "detail": "close",
+}
+WIDE_CONTEXT_SIZES = frozenset({"extreme-wide", "wide", "medium-wide", "medium"})
+CLOSE_SIZES = frozenset({"close", "extreme-close", "macro", "insert"})
+
+_INFER_WIDE_RE = re.compile(r"\b(?:extreme[- ]wide|wide[- ]establishing|establishing|wide\s+shot|aerial|wide\s+view)\b|(?:大全景|全景|远景|航拍)", re.I)
+_INFER_MED_WIDE_RE = re.compile(r"\b(?:medium[- ]wide|wide[- ]medium|medium\s+establishing)\b|(?:中远景|中全景)", re.I)
+_INFER_MED_RE = re.compile(r"\b(?:medium\s+shot|medium\s+view|mid[- ]shot)\b|(?:中景)", re.I)
+_INFER_CLOSE_RE = re.compile(r"\b(?:extreme\s+close[- ]?up|close[- ]?up|macro\s+shot|tight\s+shot|tight\s+close)\b|(?:特写|近景|微距)", re.I)
+
+
+def classify_shot_size(shot: dict) -> str | None:
+    """Resolve normalized shot_size enum from explicit fields or safe text inference."""
+    if not isinstance(shot, dict):
+        return None
+    vis = shot.get("visual") if isinstance(shot.get("visual"), dict) else {}
+    for raw in (shot.get("shot_size"), shot.get("framing"), shot.get("size"), vis.get("scale")):
+        if raw and str(raw).strip():
+            key = str(raw).strip().lower()
+            if key in SHOT_SIZE_MAP:
+                return SHOT_SIZE_MAP[key]
+    probe = DARK_TOPIC_STOPWORDS_RE.sub(
+        " ",
+        strip_negated_clauses(" ".join(
+            str(shot.get(k) or "") for k in ("camera", "composition", "first_frame", "start")
+        )),
+    )
+    if _INFER_MED_WIDE_RE.search(probe):
+        return "medium-wide"
+    if _INFER_WIDE_RE.search(probe):
+        return "wide"
+    if _INFER_CLOSE_RE.search(probe):
+        return "close"
+    if _INFER_MED_RE.search(probe):
+        return "medium"
+    return None
+
+
+def _is_dark_exempt(shot: dict) -> bool:
+    vis = shot.get("visual") if isinstance(shot.get("visual"), dict) else {}
+    intent = str(shot.get("exposure_intent") or vis.get("exposure") or "").strip().lower()
+    if bool(shot.get("allow_dark")) or intent in ("low-key", "low_key", "dark"):
+        return True
+    return str(shot.get("transition_intent") or "").strip().lower() == "push_to_black"
+
+
+def _dark_reason(shot: dict) -> str:
+    vis = shot.get("visual") if isinstance(shot.get("visual"), dict) else {}
+    exc = vis.get("exception") if isinstance(vis.get("exception"), dict) else {}
+    dark_exc = exc.get("dark") if isinstance(exc.get("dark"), dict) else {}
+    reason = str(shot.get("exposure_reason") or shot.get("dark_reason") or dark_exc.get("why") or "").strip()
+    if not reason and str(shot.get("transition_intent") or "").strip().lower() == "push_to_black":
+        return "transition_intent:push_to_black"
+    return reason
+
+
+def _framing_reason(shot: dict) -> str:
+    vis = shot.get("visual") if isinstance(shot.get("visual"), dict) else {}
+    exc = vis.get("exception") if isinstance(vis.get("exception"), dict) else {}
+    det_exc = exc.get("detail") if isinstance(exc.get("detail"), dict) else {}
+    return str(shot.get("framing_reason") or shot.get("closeup_reason") or det_exc.get("why") or "").strip()
+
+
+def lint_shot_lighting(shot: dict, *, policy: str = "neutral", locked: bool = False) -> list[dict]:
+    """Single-shot bright-clear exposure check with explicit low-key exemption and stopword safety."""
+    if not isinstance(shot, dict) or not any(shot.values()):
+        return []
+    if policy not in ("bright_clear", "bright"):
+        return []
+
+    findings: list[dict] = []
+    # Scan visual/lighting fields only (never narration/audio)
+    scope_parts = [
+        _field(shot, "start", "first_frame", "world"),
+        _field(shot, "light", "look", "setting"),
+    ]
+    if not any(scope_parts):
+        scope_parts.append(_field(shot, "raw_prompt"))
+    raw_scope = " ".join(p for p in scope_parts if p)
+    cleaned = DARK_TOPIC_STOPWORDS_RE.sub(" ", strip_negated_clauses(raw_scope))
+    exempt = _is_dark_exempt(shot)
+    reason = _dark_reason(shot)
+    sev = "error" if locked else "warning"
+
+    if exempt:
+        if not reason:
+            findings.append({
+                "code": "exposure_lowkey_no_reason",
+                "severity": sev,
+                "message": "Low-key/dark shot exemption requires a non-empty exposure_reason / dark_reason.",
+            })
+        vis_scope = f"{raw_scope} {_field(shot, 'raw_prompt')}"
+        if not SUBJECT_KEY_LIGHT_RE.search(vis_scope):
+            findings.append({
+                "code": "exposure_lowkey_no_key_light",
+                "severity": sev,
+                "message": "Low-key/dark shot must specify a readable subject key/rim/fill light to avoid crushed black frames.",
+            })
+    else:
+        m = DARK_CUE_RE.search(cleaned)
+        if m:
+            findings.append({
+                "code": "exposure_dark_cue",
+                "severity": sev,
+                "message": (
+                    f"Bright-clear policy shot contains unexempted dark lighting cue '{m.group(0)}'; "
+                    "use bright natural/diffused lighting or declare exposure_intent='low_key' with exposure_reason + subject key light."
+                ),
+            })
+    return findings
+
+
+TRANSITION_INTENTS = frozenset({
+    "shape_match", "action_match", "eyeline_match", "direction_match",
+    "foreground_wipe", "push_to_black", "whip_pan", "flash_white",
+    "portal_push", "enter_picture", "flf2v_morph", "time_lapse",
+})
+HEAVY_TRANSITIONS = frozenset({"foreground_wipe", "push_to_black", "whip_pan", "flash_white"})
+FLF2V_TRANSITIONS = frozenset({"flf2v_morph", "time_lapse"})
+
+
+def lint_shot_transitions(shots: list[dict], *, locked: bool = False) -> list[dict]:
+    """Sequence-level transition choreography checks (anti-stacking, FLF2V end-frame requirement, valid intent)."""
+    if not isinstance(shots, list) or not shots:
+        return []
+    findings: list[dict] = []
+    sev = "error" if locked else "warning"
+    prev_heavy: str | None = None
+    for idx, sh in enumerate(shots):
+        if not isinstance(sh, dict):
+            prev_heavy = None
+            continue
+        sid = str(sh.get("id") or sh.get("shot_id") or f"shot-{idx + 1}")
+        raw_intent = str(sh.get("transition_intent") or "").strip().lower()
+        if not raw_intent:
+            prev_heavy = None
+            continue
+        if raw_intent not in TRANSITION_INTENTS:
+            findings.append({
+                "shot_id": sid,
+                "code": "transition_intent_unknown",
+                "severity": "warning",
+                "message": f"Unknown transition_intent '{raw_intent}' on {sid}; see references/transitions.md for valid intents.",
+            })
+            prev_heavy = None
+            continue
+        if raw_intent in FLF2V_TRANSITIONS:
+            has_end = bool(str(sh.get("end_frame") or sh.get("last_frame") or "").strip())
+            if not has_end:
+                findings.append({
+                    "shot_id": sid,
+                    "code": "transition_requires_end_frame",
+                    "severity": sev,
+                    "message": (
+                        f"Shot {sid} uses '{raw_intent}' without end_frame/last_frame; "
+                        "pair start + end keyframes on an FLF2V-capable backend or switch to a match cut."
+                    ),
+                })
+        if raw_intent in HEAVY_TRANSITIONS:
+            if prev_heavy is not None:
+                findings.append({
+                    "shot_id": sid,
+                    "code": "consecutive_heavy_transition",
+                    "severity": sev,
+                    "message": (
+                        f"Heavy transition '{raw_intent}' on {sid} immediately follows '{prev_heavy}'; "
+                        "insert at least one steady wide/medium-wide hold between high-energy transitions."
+                    ),
+                })
+            prev_heavy = raw_intent
+        else:
+            prev_heavy = None
+    return findings
+
+
+def lint_shot_sequence(
+    shots: list[dict],
+    *,
+    visual_policy: dict | None = None,
+    locked: bool = False,
+) -> list[dict]:
+    """Unit/sequence-level exposure, framing & transition choreography gate."""
+    if not isinstance(shots, list) or not shots:
+        return []
+    findings: list[dict] = lint_shot_transitions(shots, locked=locked)
+    pol = visual_policy if isinstance(visual_policy, dict) else {}
+    exp_pol = str(pol.get("exposure") or pol.get("lighting_policy") or "neutral").strip().lower()
+    frm_pol = str(pol.get("framing") or pol.get("framing_policy") or "neutral").strip().lower()
+    if exp_pol not in ("bright_clear", "bright") and frm_pol not in ("wide_first", "wide-first", "context_first"):
+        return findings
+
+    max_close_ratio = float(pol.get("max_close_ratio", 0.30))
+    max_dark_ratio = float(pol.get("max_dark_ratio", 0.20))
+    sev = "error" if locked else "warning"
+
+    classified: list[tuple[str, dict, str | None]] = []
+    dark_count = 0
+    dark_run = 0
+    for idx, sh in enumerate(shots):
+        if not isinstance(sh, dict):
+            continue
+        sid = str(sh.get("id") or sh.get("shot_id") or f"shot-{idx + 1}")
+        for iss in lint_shot_lighting(sh, policy=exp_pol, locked=locked):
+            findings.append({"shot_id": sid, **iss})
+        if _is_dark_exempt(sh):
+            dark_count += 1
+            dark_run += 1
+            if exp_pol in ("bright_clear", "bright") and dark_run > 2:
+                findings.append({
+                    "shot_id": sid,
+                    "code": "excessive_dark_run",
+                    "severity": "warning",
+                    "message": f"Shot {sid} extends consecutive low-key run to {dark_run} (> 2 shots).",
+                })
+        else:
+            dark_run = 0
+        classified.append((sid, sh, classify_shot_size(sh)))
+
+    if exp_pol in ("bright_clear", "bright") and classified and (dark_count / len(classified)) > max_dark_ratio:
+        findings.append({
+            "shot_id": None,
+            "code": "excessive_dark_ratio",
+            "severity": "warning",
+            "message": f"Low-key shots account for {dark_count}/{len(classified)} ({dark_count / len(classified):.0%}), exceeding {max_dark_ratio:.0%}.",
+        })
+
+    if frm_pol in ("wide_first", "wide-first", "context_first"):
+        known = [(sid, sh, sz) for sid, sh, sz in classified if sz is not None]
+        if classified and len(known) < len(classified) * 0.5:
+            findings.append({
+                "shot_id": None,
+                "code": "framing_unknown",
+                "severity": "info",
+                "message": f"More than half of shots ({len(classified) - len(known)}/{len(classified)}) lack explicit shot_size; add shot_size for accurate framing checks.",
+            })
+        if known:
+            close_n = sum(1 for _, _, sz in known if sz in CLOSE_SIZES)
+            if (close_n / len(known)) > max_close_ratio and pol.get("framing_profile") != "macro-heavy":
+                findings.append({
+                    "shot_id": None,
+                    "code": "framing_close_ratio",
+                    "severity": sev,
+                    "message": f"Close/macro shots are {close_n}/{len(known)} ({close_n / len(known):.0%}), exceeding max_close_ratio={max_close_ratio:.0%}.",
+                })
+        consec_close = 0
+        for i, (sid, sh, sz) in enumerate(classified):
+            if sz in CLOSE_SIZES:
+                reason = _framing_reason(sh)
+                if not reason:
+                    findings.append({
+                        "shot_id": sid,
+                        "code": "framing_close_no_reason",
+                        "severity": sev,
+                        "message": f"Close/macro shot {sid} ({sz}) is missing framing_reason explaining why micro detail is required.",
+                    })
+                consec_close += 1
+                if consec_close >= 2 and not reason.lower().startswith("sequence:"):
+                    findings.append({
+                        "shot_id": sid,
+                        "code": "framing_consecutive_close",
+                        "severity": sev,
+                        "message": f"Consecutive close/macro shot at {sid} (run={consec_close}) without 'sequence:' framing_reason; return to wide/medium-wide context.",
+                    })
+                if consec_close >= 3:
+                    findings.append({
+                        "shot_id": sid,
+                        "code": "framing_consecutive_close",
+                        "severity": sev,
+                        "message": f"Close/macro run reached {consec_close} at {sid} (hard cap 2 even with exemption).",
+                    })
+            else:
+                consec_close = 0
+            # First shot establishing check (exempt cold-open hook_insert)
+            if i == 0 and sz in CLOSE_SIZES and not sh.get("hook_insert"):
+                findings.append({
+                    "shot_id": sid,
+                    "code": "framing_no_establishing",
+                    "severity": "warning",
+                    "message": f"Opening shot {sid} starts in '{sz}' without hook_insert=true; establish spatial context in wide/medium-wide first.",
                 })
     return findings
 
@@ -629,6 +946,25 @@ def lint_shot_prompt(
             "severity": "error",
             "message": "Camera instruction conflicts with Action movement or frame-exit displacement.",
         })
+
+    # 2b. Transition-intent kinematic consistency checks (time_lapse requires locked camera; whip_pan forbids locked camera)
+    t_intent = str(shot.get("transition_intent") or "").strip().lower()
+    if t_intent == "time_lapse":
+        tl_scope = strip_negated_clauses(" ".join(p for p in (camera, action, raw_prompt) if p) or combined)
+        if CAM_MOVE_RE.search(tl_scope):
+            findings.append({
+                "code": "timelapse_camera_movement",
+                "severity": "error",
+                "message": "transition_intent='time_lapse' requires a locked-off tripod; remove camera pan/tilt/dolly/orbit movement.",
+            })
+    elif t_intent == "whip_pan":
+        wp_scope = strip_negated_clauses(" ".join(p for p in (camera, action, raw_prompt) if p) or combined)
+        if CAM_STATIC_RE.search(wp_scope):
+            findings.append({
+                "code": "whip_pan_locked_camera",
+                "severity": "error",
+                "message": "transition_intent='whip_pan' conflicts with locked-off/static camera wording.",
+            })
 
     # 3. Indoor vs outdoor vocabulary bleed (do NOT strip negations: "no villages or huts" causes pink-elephant bleed)
     indoor_flag = shot.get("indoor")
@@ -788,25 +1124,38 @@ def lint_keyframe_prompt(shot: dict, *, max_words: int | None = None) -> list[di
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Lint AI video shot prompts for cross-field conflicts.")
-    ap.add_argument("input", type=Path, help="JSON file (single shot dict or list of shot dicts) or plain .txt prompt")
+    ap.add_argument("input", type=Path, help="JSON file (shots table {locks,shots}, list of shots, or single shot) or plain .txt prompt")
     ap.add_argument("--mode", default="i2v-action", choices=sorted(DEFAULT_MAX_WORDS))
     ap.add_argument("--max-words", type=int, default=None)
     ap.add_argument("--architectural-lock", action="store_true", help="Apply locked still-life drift-trigger checks.")
     ap.add_argument("--forbidden-terms", default="", help="Comma-separated source brand/copy terms forbidden in output.")
     ap.add_argument("--ref-count", type=int, default=None, help="Declared uploaded reference image count for @imageN checks.")
+    ap.add_argument("--visual-policy", default="", help="Optional JSON visual policy override (e.g. '{\"exposure\":\"bright_clear\",\"framing\":\"wide_first\"}').")
+    ap.add_argument("--lock-visual-policy", action="store_true", help="Escalate visual_policy findings from warning to error.")
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args(argv)
 
     raw = args.input.read_text(encoding="utf-8")
+    table_locks: dict = {}
     if args.input.suffix.lower() == ".json":
         loaded = json.loads(raw)
-        items = loaded if isinstance(loaded, list) else [loaded]
+        if isinstance(loaded, dict) and isinstance(loaded.get("shots"), list):
+            items = loaded["shots"]
+            table_locks = loaded.get("locks") if isinstance(loaded.get("locks"), dict) else {}
+        elif isinstance(loaded, list):
+            items = loaded
+        else:
+            items = [loaded]
     else:
         items = [{"id": args.input.stem, "raw_prompt": raw}]
+
+    visual_policy = json.loads(args.visual_policy) if args.visual_policy.strip() else (table_locks.get("visual_policy") or None)
+    lock_vp = bool(args.lock_visual_policy or (isinstance(visual_policy, dict) and visual_policy.get("strict")))
 
     cli_forbidden = [t.strip() for t in args.forbidden_terms.split(",") if t.strip()]
     results = []
     has_error = False
+    patched_items = []
     for idx, item in enumerate(items):
         sid = item.get("id") or f"shot-{idx + 1}"
         patched = dict(item)
@@ -819,17 +1168,26 @@ def main(argv: list[str] | None = None) -> int:
             patched["forbidden_source_terms"] = list(dict.fromkeys([*existing, *cli_forbidden]))
         if args.ref_count is not None and patched.get("ref_count") is None:
             patched["ref_count"] = args.ref_count
+        patched_items.append(patched)
         issues = lint_shot_prompt(patched, mode=args.mode, max_words=args.max_words)
         if any(x["severity"] == "error" for x in issues):
             has_error = True
         results.append({"id": sid, "issues": issues})
+
+    if visual_policy or any(isinstance(x, dict) and x.get("transition_intent") for x in patched_items):
+        seq_issues = lint_shot_sequence(patched_items, visual_policy=visual_policy, locked=lock_vp)
+        if seq_issues:
+            if any(x["severity"] == "error" for x in seq_issues):
+                has_error = True
+            results.append({"id": "_sequence", "issues": seq_issues})
 
     if args.as_json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
     else:
         for row in results:
             for issue in row["issues"]:
-                print(f"[{issue['severity'].upper()}] {row['id']} ({issue['code']}): {issue['message']}")
+                tag = issue.get("shot_id") or row["id"]
+                print(f"[{issue['severity'].upper()}] {tag} ({issue['code']}): {issue['message']}")
     return 1 if has_error else 0
 
 

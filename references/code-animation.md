@@ -1,6 +1,6 @@
 # 路线 B · 代码动画、宣传片与 HyperFrames 执行契约
 
-> 适用场景：文章/课程转视频、产品宣传片、真实网页演示、数据与结构图解动画。数理化公式与 ManimGX 混血双引擎加读 [stem-animation.md](stem-animation.md)；数字标准（帧率/响度/安全区/读速）见 [standards.md](standards.md)。
+> 适用场景：文章/课程转视频、产品宣传片、真实网页演示、数据与结构图解动画。非公式类段落级科普图解与单舞台原语加读 [explainer-motion.md](explainer-motion.md)；数理化公式与 ManimGX 混血双引擎加读 [stem-animation.md](stem-animation.md)；数字标准（帧率/响度/安全区/读速）见 [standards.md](standards.md)。
 
 ## 一、运行环境与单一时间源管线
 
@@ -28,7 +28,8 @@ python3 scripts/mix_production_audio.py --video render.mp4 --narration narration
 
 ## 二、高杠杆工程深坑（模型难以自行猜中）
 
-1. **HyperFrames `tl.seek(ts)` 跳过根时间轴 `onUpdate`**：渲染器逐帧定位只精确求值 GSAP 子补间，不会可靠触发根 timeline 的 `onUpdate` 回调。任何需要随时间连续演算的 Canvas/SVG 动画（波形、粒子、计数器），务必挂在一条覆盖全长的线性子补间（`tl.to(state, { p: 1, duration: total, ease: "none", onUpdate: draw }, 0)`）上。
+1. **HyperFrames `tl.seek(ts)` 跳过根时间轴 `onUpdate`**：渲染器逐帧定位只精确求值 GSAP 子补间，且静默 `tl.seek(ts)` 默认抑制事件回调。任何随时间连续演算的 Canvas/SVG 动画（波形、粒子、计数器、弹簧相机），务必使用 JS 对象属性 `setter` 驱动的线性子补间（`EX.bindClock()`：`tl.to(driver, { t: total, duration: total, ease: "none", lazy: false }, 0)`），在渲染与版式审计下均 100% 同步求值。
+2. **缩放容器禁写 `will-change: transform`**：凡是被虚拟摄像机 `scale()` 放大的 SVG/DOM 容器，切勿挂 `will-change: transform`，否则无头 Chromium 会按 1× 位图缓存再拉伸导致矢量文字严重发糊；多拍复用元素后续 `fromTo` 必设 `immediateRender: false`。
 2. **FFmpeg 裁切禁 `trim=start_frame=`**：多画幅改版或二次裁切时，时间基（timebase）变化会让 `trim=start_frame=` 静默失效或错帧；一律改用秒级 `trim=start=<s1>:end=<s2>,setpts=PTS-STARTPTS` 并核对首帧偏差。
 3. **FFmpeg 禁 `-frames:v` 与 `-c:a copy` 同用**：视频按帧数硬截断时流拷贝音频会截断尾 AAC 包引发播放爆音或时长漂移；改用 `-t <seconds>` 或明确重新编码对齐音画（`-shortest`）。
 4. **跨画幅改版保结构**：横转竖不是硬裁切左右，而是把舞台重排进 [standards.md](standards.md) 的竖屏安全区（`x 120–940`, `y 250–1500`, 字幕 `y ≤ 1600`）；字幕卡片底座保持常驻壳层，仅换内部文字避免卡片闪烁跳动。

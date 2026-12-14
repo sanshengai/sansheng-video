@@ -74,244 +74,367 @@ async function auditOnePage(page, htmlPath, timeoutMs, opts = {}) {
   const maxStageHeight = opts.maxStageHeight ?? 810;
   const headerLeftSel = opts.headerLeftSelector || ".topbar .hdr-lockup";
   const headerRightSel = opts.headerRightSelector || ".topbar .era-pill";
+  const sampleTimesOpt = opts.sampleTimes || "end";
+  const explainerGates = Boolean(opts.explainerGates);
+
   await page.goto(pathToFileURL(path.resolve(htmlPath)).href, { waitUntil: "load", timeout: timeoutMs });
-  await page.evaluate(async () => {
-    if (document.fonts && document.fonts.ready) {
-      await document.fonts.ready;
+  // Preload hidden/deferred fonts before seeking so glyph widths never shift mid-timeline
+  const meta = await page.evaluate(async () => {
+    if (document.fonts) {
+      const loads = [];
+      for (const f of document.fonts) {
+        if (typeof f.load === "function") loads.push(f.load().catch(() => {}));
+      }
+      if (loads.length) await Promise.all(loads);
+      if (document.fonts.ready) await document.fonts.ready;
     }
+    let duration = 0;
     if (window.__timelines && typeof window.__timelines === "object") {
       for (const tl of Object.values(window.__timelines)) {
-        if (tl && typeof tl.progress === "function") tl.progress(1);
-      }
-    }
-  });
-  await page.waitForTimeout(40);
-
-  return page.evaluate(({ stageSel, maxStageHeight, headerLeftSel, headerRightSel }) => {
-    const issues = [];
-    const stage = document.querySelector(stageSel);
-    if (!stage) {
-      issues.push(`missing required ${stageSel} container`);
-      return issues;
-    }
-
-    const lockup = headerLeftSel ? document.querySelector(headerLeftSel) : null;
-    const pill = headerRightSel ? document.querySelector(headerRightSel) : null;
-    if (lockup && pill) {
-      const lr = lockup.getBoundingClientRect();
-      const pr = pill.getBoundingClientRect();
-      if (lr.height > 88) {
-        issues.push(`${headerLeftSel} wrapped taller than 88px (${lr.height.toFixed(1)}px)`);
-      }
-      if (pr.left - lr.right < 20) {
-        issues.push(`header gap between ${headerLeftSel} and ${headerRightSel} is ${(pr.left - lr.right).toFixed(1)}px (< 20px)`);
-      }
-    }
-
-    const sr = stage.getBoundingClientRect();
-    if (stage.scrollHeight > stage.clientHeight + 4 && stage.clientHeight > 0) {
-      issues.push(`${stageSel} vertical overflow: scrollHeight=${stage.scrollHeight} > clientHeight=${stage.clientHeight}`);
-    }
-    if (maxStageHeight > 0 && sr.height > maxStageHeight) {
-      issues.push(`${stageSel} height ${sr.height.toFixed(1)}px exceeds ${maxStageHeight}px safe zone`);
-    }
-
-    function segIntersectsRect(x1, y1, x2, y2, rx0, ry0, rx1, ry1) {
-      if (Math.max(x1, x2) < rx0 || Math.min(x1, x2) > rx1 || Math.max(y1, y2) < ry0 || Math.min(y1, y2) > ry1) {
-        return false;
-      }
-      const steps = 12;
-      for (let i = 0; i <= steps; i++) {
-        const t = i / steps;
-        const px = x1 + (x2 - x1) * t;
-        const py = y1 + (y2 - y1) * t;
-        if (px >= rx0 && px <= rx1 && py >= ry0 && py <= ry1) return true;
-      }
-      return false;
-    }
-
-    function isOpaqueFill(fill) {
-      if (!fill || fill === "none" || fill === "transparent") return false;
-      if (fill.startsWith("rgba(")) {
-        const m = fill.match(/rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)/);
-        return !m || parseFloat(m[1]) >= 0.88;
-      }
-      return true;
-    }
-
-    const svgs = [...document.querySelectorAll("svg")];
-    for (let si = 0; si < svgs.length; si++) {
-      const svg = svgs[si];
-      const svgRect = svg.getBoundingClientRect();
-      if (svgRect.width <= 48 && svgRect.height <= 48) continue;
-      const vb = svg.viewBox?.baseVal;
-      if (!vb || vb.width <= 0 || vb.height <= 0) continue;
-
-      const allNodes = [...svg.querySelectorAll("*")];
-      const domOrder = new Map(allNodes.map((n, idx) => [n, idx]));
-      const visible = (el) => {
-        const cs = getComputedStyle(el);
-        return cs.display !== "none" && cs.visibility !== "hidden" && parseFloat(cs.opacity || "1") > 0.05;
-      };
-
-      const rects = [...svg.querySelectorAll("rect")]
-        .filter(visible)
-        .map((r) => ({
-          el: r,
-          idx: domOrder.get(r) ?? 0,
-          x: r.x.baseVal.value,
-          y: r.y.baseVal.value,
-          w: r.width.baseVal.value,
-          h: r.height.baseVal.value,
-          fill: r.getAttribute("fill") || getComputedStyle(r).fill,
-        }));
-
-      const texts = [...svg.querySelectorAll("text")]
-        .filter((t) => visible(t) && (t.textContent || "").trim().length > 0)
-        .map((t) => {
-          const b = t.getBBox();
-          return {
-            el: t,
-            idx: domOrder.get(t) ?? 0,
-            label: (t.textContent || "").trim().slice(0, 32),
-            x: b.x,
-            y: b.y,
-            w: b.width,
-            h: b.height,
-            cx: b.x + b.width / 2,
-            cy: b.y + b.height / 2,
-          };
-        });
-
-      const lines = [...svg.querySelectorAll("line")]
-        .filter(visible)
-        .map((l) => ({
-          el: l,
-          idx: domOrder.get(l) ?? 0,
-          x1: l.x1.baseVal.value,
-          y1: l.y1.baseVal.value,
-          x2: l.x2.baseVal.value,
-          y2: l.y2.baseVal.value,
-        }));
-
-      const polys = [...svg.querySelectorAll("polygon")]
-        .filter(visible)
-        .map((p) => {
-          const pts = [...p.points].map((pt) => ({ x: pt.x, y: pt.y }));
-          return { el: p, idx: domOrder.get(p) ?? 0, b: p.getBBox(), pts };
-        });
-
-      const circles = [...svg.querySelectorAll("circle")]
-        .filter(visible)
-        .map((c) => ({
-          el: c,
-          idx: domOrder.get(c) ?? 0,
-          cx: c.cx.baseVal.value,
-          cy: c.cy.baseVal.value,
-          r: c.r.baseVal.value,
-          fill: c.getAttribute("fill") || getComputedStyle(c).fill,
-        }));
-
-      const maskAfter = (obstacleIdx, cx, cy, textIdx) =>
-        rects.some(
-          (r) =>
-            r.idx > obstacleIdx &&
-            r.idx < textIdx &&
-            isOpaqueFill(r.fill) &&
-            cx >= r.x &&
-            cx <= r.x + r.w &&
-            cy >= r.y &&
-            cy <= r.y + r.h
-        ) ||
-        circles.some(
-          (c) =>
-            c.idx > obstacleIdx &&
-            c.idx < textIdx &&
-            isOpaqueFill(c.fill) &&
-            (cx - c.cx) ** 2 + (cy - c.cy) ** 2 <= c.r ** 2
-        );
-
-      for (const t of texts) {
-        if (
-          t.x < vb.x - 2 ||
-          t.y < vb.y - 2 ||
-          t.x + t.w > vb.x + vb.width + 2 ||
-          t.y + t.h > vb.y + vb.height + 2
-        ) {
-          issues.push(
-            `SVG#${si} text "${t.label}" [${t.x.toFixed(1)},${t.y.toFixed(1)}..${(t.x + t.w).toFixed(1)},${(t.y + t.h).toFixed(1)}] clips viewBox [0,0..${vb.width},${vb.height}]`
-          );
+        if (tl && typeof tl.duration === "function") {
+          const d = Number(tl.duration() || 0);
+          if (Number.isFinite(d) && d > duration) duration = d;
         }
+      }
+    }
+    const beats = Array.isArray(window.__stageBeats) ? window.__stageBeats : [];
+    return { duration, beats };
+  });
 
-        // Find tightest card/pill <rect> that encloses text's center
-        const enclosing = rects
-          .filter(
-            (r) =>
-              r.w >= 40 &&
-              r.h >= 24 &&
-              r.w < vb.width * 0.94 &&
-              t.cx >= r.x - 8 &&
-              t.cx <= r.x + r.w + 8 &&
-              t.cy >= r.y &&
-              t.cy <= r.y + r.h
-          )
-          .sort((a, b) => a.w * a.h - b.w * b.h)[0];
+  // Resolve list of {label, time} checkpoints to audit on the same page instance
+  const checkpoints = [];
+  if (sampleTimesOpt === "end") {
+    checkpoints.push({ label: "", time: null });
+  } else if (sampleTimesOpt === "auto") {
+    const dur = meta.duration || 0;
+    const rawTimes = new Set();
+    for (const b of meta.beats) {
+      if (b && Number.isFinite(Number(b.at))) {
+        rawTimes.add(Math.min(dur || Number(b.at) + 0.5, Number(b.at) + Math.min(0.6, Number(b.dur || 0) * 0.8 + 0.15)));
+      }
+    }
+    if (dur > 0.2) {
+      const steps = Math.min(8, Math.max(3, Math.ceil(dur / 1.8)));
+      for (let i = 1; i < steps; i++) rawTimes.add(Number(((dur * i) / steps).toFixed(3)));
+      rawTimes.add(Number(Math.max(0, dur - 0.05).toFixed(3)));
+    }
+    const sorted = [...rawTimes].filter((t) => Number.isFinite(t) && t >= 0).sort((a, b) => a - b);
+    if (sorted.length === 0) {
+      checkpoints.push({ label: "", time: null });
+    } else {
+      for (const t of sorted) checkpoints.push({ label: `@t=${t.toFixed(2)}s `, time: t });
+    }
+  } else {
+    const parsed = String(sampleTimesOpt)
+      .split(",")
+      .map((s) => parseFloat(s.trim()))
+      .filter((t) => Number.isFinite(t) && t >= 0);
+    if (parsed.length === 0) checkpoints.push({ label: "", time: null });
+    else for (const t of parsed) checkpoints.push({ label: `@t=${t.toFixed(2)}s `, time: t });
+  }
 
-        if (enclosing) {
-          if (
-            t.x < enclosing.x - 2.5 ||
-            t.x + t.w > enclosing.x + enclosing.w + 2.5 ||
-            t.y < enclosing.y - 2.5 ||
-            t.y + t.h > enclosing.y + enclosing.h + 2.5
-          ) {
-            issues.push(
-              `SVG#${si} text "${t.label}" [${t.x.toFixed(1)}..${(t.x + t.w).toFixed(1)}] overflows enclosing rect [${enclosing.x.toFixed(1)}..${(enclosing.x + enclosing.w).toFixed(1)}, y=${enclosing.y.toFixed(1)}..${(enclosing.y + enclosing.h).toFixed(1)}]`
-            );
+  const allIssues = [];
+  const seenIssues = new Set();
+  const pushUnique = (msg) => {
+    if (!seenIssues.has(msg)) {
+      seenIssues.add(msg);
+      allIssues.push(msg);
+    }
+  };
+
+  for (const cp of checkpoints) {
+    await page.evaluate((seekTime) => {
+      if (window.__timelines && typeof window.__timelines === "object") {
+        for (const tl of Object.values(window.__timelines)) {
+          if (!tl) continue;
+          if (seekTime === null) {
+            if (typeof tl.progress === "function") tl.progress(1);
+          } else if (typeof tl.seek === "function") {
+            tl.seek(seekTime, false);
           }
         }
+      }
+    }, cp.time);
+    await page.waitForTimeout(20);
 
-        // Unmasked line crossing inset text bbox (skip horizontal strikethroughs drawn after the text)
-        const ix0 = t.x + 3;
-        const iy0 = t.y + 3;
-        const ix1 = t.x + t.w - 3;
-        const iy1 = t.y + t.h - 3;
-        if (ix1 > ix0 && iy1 > iy0) {
-          for (const ln of lines) {
-            const isStrikeAfterText = ln.idx > t.idx && Math.abs(ln.y2 - ln.y1) <= 2;
-            if (!isStrikeAfterText && !maskAfter(ln.idx, t.cx, t.cy, t.idx) && segIntersectsRect(ln.x1, ln.y1, ln.x2, ln.y2, ix0, iy0, ix1, iy1)) {
+    const frameIssues = await page.evaluate(({ stageSel, maxStageHeight, headerLeftSel, headerRightSel, explainerGates }) => {
+      const issues = [];
+      const stage = document.querySelector(stageSel);
+      if (!stage) {
+        issues.push(`missing required ${stageSel} container`);
+        return issues;
+      }
+
+      const lockup = headerLeftSel ? document.querySelector(headerLeftSel) : null;
+      const pill = headerRightSel ? document.querySelector(headerRightSel) : null;
+      if (lockup && pill) {
+        const lr = lockup.getBoundingClientRect();
+        const pr = pill.getBoundingClientRect();
+        if (lr.height > 88) {
+          issues.push(`${headerLeftSel} wrapped taller than 88px (${lr.height.toFixed(1)}px)`);
+        }
+        if (pr.left - lr.right < 20) {
+          issues.push(`header gap between ${headerLeftSel} and ${headerRightSel} is ${(pr.left - lr.right).toFixed(1)}px (< 20px)`);
+        }
+      }
+
+      const sr = stage.getBoundingClientRect();
+      if (stage.scrollHeight > stage.clientHeight + 4 && stage.clientHeight > 0) {
+        issues.push(`${stageSel} vertical overflow: scrollHeight=${stage.scrollHeight} > clientHeight=${stage.clientHeight}`);
+      }
+      if (maxStageHeight > 0 && sr.height > maxStageHeight) {
+        issues.push(`${stageSel} height ${sr.height.toFixed(1)}px exceeds ${maxStageHeight}px safe zone`);
+      }
+
+      function segIntersectsRect(x1, y1, x2, y2, rx0, ry0, rx1, ry1) {
+        if (Math.max(x1, x2) < rx0 || Math.min(x1, x2) > rx1 || Math.max(y1, y2) < ry0 || Math.min(y1, y2) > ry1) {
+          return false;
+        }
+        const steps = 12;
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const px = x1 + (x2 - x1) * t;
+          const py = y1 + (y2 - y1) * t;
+          if (px >= rx0 && px <= rx1 && py >= ry0 && py <= ry1) return true;
+        }
+        return false;
+      }
+
+      function isOpaqueFill(fill) {
+        if (!fill || fill === "none" || fill === "transparent") return false;
+        if (fill.startsWith("rgba(")) {
+          const m = fill.match(/rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)/);
+          return !m || parseFloat(m[1]) >= 0.88;
+        }
+        return true;
+      }
+
+      // Check full ancestor opacity/visibility chain so hidden parent groups never false-flag
+      function isEffectivelyVisible(el, root) {
+        let cur = el;
+        while (cur && cur !== root && cur.nodeType === 1) {
+          const cs = getComputedStyle(cur);
+          if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity || "1") <= 0.08) {
+            return false;
+          }
+          cur = cur.parentElement;
+        }
+        return true;
+      }
+
+      function overlapToken(el) {
+        let cur = el;
+        while (cur && cur.nodeType === 1) {
+          const tok = cur.getAttribute("data-ovl-ok");
+          if (tok) return tok;
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+
+      const svgs = [...document.querySelectorAll("svg")];
+      for (let si = 0; si < svgs.length; si++) {
+        const svg = svgs[si];
+        if (!isEffectivelyVisible(svg, document.body)) continue;
+        const svgRect = svg.getBoundingClientRect();
+        if (svgRect.width <= 48 && svgRect.height <= 48) continue;
+        const vb = svg.viewBox?.baseVal;
+        if (!vb || vb.width <= 0 || vb.height <= 0) continue;
+
+        const allNodes = [...svg.querySelectorAll("*")];
+        const domOrder = new Map(allNodes.map((n, idx) => [n, idx]));
+        const visible = (el) => isEffectivelyVisible(el, svg);
+
+        const rects = [...svg.querySelectorAll("rect")]
+          .filter(visible)
+          .map((r) => ({
+            el: r,
+            idx: domOrder.get(r) ?? 0,
+            x: r.x.baseVal.value,
+            y: r.y.baseVal.value,
+            w: r.width.baseVal.value,
+            h: r.height.baseVal.value,
+            fill: r.getAttribute("fill") || getComputedStyle(r).fill,
+          }));
+
+        const texts = [...svg.querySelectorAll("text")]
+          .filter((t) => visible(t) && (t.textContent || "").trim().length > 0)
+          .map((t) => {
+            const b = t.getBBox();
+            return {
+              el: t,
+              idx: domOrder.get(t) ?? 0,
+              label: (t.textContent || "").trim().slice(0, 32),
+              ovlTok: overlapToken(t),
+              isCaption: t.getAttribute("data-role") === "caption",
+              x: b.x,
+              y: b.y,
+              w: b.width,
+              h: b.height,
+              cx: b.x + b.width / 2,
+              cy: b.y + b.height / 2,
+            };
+          });
+
+        const lines = [...svg.querySelectorAll("line")]
+          .filter(visible)
+          .map((l) => ({
+            el: l,
+            idx: domOrder.get(l) ?? 0,
+            x1: l.x1.baseVal.value,
+            y1: l.y1.baseVal.value,
+            x2: l.x2.baseVal.value,
+            y2: l.y2.baseVal.value,
+          }));
+
+        const polys = [...svg.querySelectorAll("polygon")]
+          .filter(visible)
+          .map((p) => {
+            const pts = [...p.points].map((pt) => ({ x: pt.x, y: pt.y }));
+            return { el: p, idx: domOrder.get(p) ?? 0, b: p.getBBox(), pts };
+          });
+
+        const circles = [...svg.querySelectorAll("circle")]
+          .filter(visible)
+          .map((c) => ({
+            el: c,
+            idx: domOrder.get(c) ?? 0,
+            cx: c.cx.baseVal.value,
+            cy: c.cy.baseVal.value,
+            r: c.r.baseVal.value,
+            fill: c.getAttribute("fill") || getComputedStyle(c).fill,
+          }));
+
+        const maskAfter = (obstacleIdx, cx, cy, textIdx) =>
+          rects.some(
+            (r) =>
+              r.idx > obstacleIdx &&
+              r.idx < textIdx &&
+              isOpaqueFill(r.fill) &&
+              cx >= r.x &&
+              cx <= r.x + r.w &&
+              cy >= r.y &&
+              cy <= r.y + r.h
+          ) ||
+          circles.some(
+            (c) =>
+              c.idx > obstacleIdx &&
+              c.idx < textIdx &&
+              isOpaqueFill(c.fill) &&
+              (cx - c.cx) ** 2 + (cy - c.cy) ** 2 <= c.r ** 2
+          );
+
+        for (const t of texts) {
+          if (
+            t.x < vb.x - 2 ||
+            t.y < vb.y - 2 ||
+            t.x + t.w > vb.x + vb.width + 2 ||
+            t.y + t.h > vb.y + vb.height + 2
+          ) {
+            issues.push(
+              `SVG#${si} text "${t.label}" [${t.x.toFixed(1)},${t.y.toFixed(1)}..${(t.x + t.w).toFixed(1)},${(t.y + t.h).toFixed(1)}] clips viewBox [0,0..${vb.width},${vb.height}]`
+            );
+          }
+          if (explainerGates && !t.isCaption && vb.height >= 400 && (t.y + t.h) > vb.y + vb.height * 0.86) {
+            issues.push(
+              `CAPTION_SAFEZONE_INTRUSION: SVG#${si} text "${t.label}" bottom ${(t.y + t.h).toFixed(1)} exceeds 86% safe floor ${(vb.y + vb.height * 0.86).toFixed(1)}`
+            );
+          }
+
+          const enclosing = rects
+            .filter(
+              (r) =>
+                r.w >= 40 &&
+                r.h >= 24 &&
+                r.w < vb.width * 0.94 &&
+                t.cx >= r.x - 8 &&
+                t.cx <= r.x + r.w + 8 &&
+                t.cy >= r.y &&
+                t.cy <= r.y + r.h
+            )
+            .sort((a, b) => a.w * a.h - b.w * b.h)[0];
+
+          if (enclosing) {
+            if (
+              t.x < enclosing.x - 2.5 ||
+              t.x + t.w > enclosing.x + enclosing.w + 2.5 ||
+              t.y < enclosing.y - 2.5 ||
+              t.y + t.h > enclosing.y + enclosing.h + 2.5
+            ) {
               issues.push(
-                `SVG#${si} line (${ln.x1},${ln.y1})->(${ln.x2},${ln.y2}) crosses text "${t.label}"`
+                `SVG#${si} text "${t.label}" [${t.x.toFixed(1)}..${(t.x + t.w).toFixed(1)}] overflows enclosing rect [${enclosing.x.toFixed(1)}..${(enclosing.x + enclosing.w).toFixed(1)}, y=${enclosing.y.toFixed(1)}..${(enclosing.y + enclosing.h).toFixed(1)}]`
               );
             }
           }
-          for (const pg of polys) {
-            if (maskAfter(pg.idx, t.cx, t.cy, t.idx)) continue;
-            const pb = pg.b;
-            const ow = Math.min(ix1, pb.x + pb.width) - Math.max(ix0, pb.x);
-            const oh = Math.min(iy1, pb.y + pb.height) - Math.max(iy0, pb.y);
-            if (ow > 4 && oh > 4) {
-              issues.push(`SVG#${si} polygon overlaps text "${t.label}" by ${ow.toFixed(1)}x${oh.toFixed(1)}`);
+
+          const ix0 = t.x + 3;
+          const iy0 = t.y + 3;
+          const ix1 = t.x + t.w - 3;
+          const iy1 = t.y + t.h - 3;
+          if (ix1 > ix0 && iy1 > iy0) {
+            for (const ln of lines) {
+              const isStrikeAfterText = ln.idx > t.idx && Math.abs(ln.y2 - ln.y1) <= 2;
+              if (!isStrikeAfterText && !maskAfter(ln.idx, t.cx, t.cy, t.idx) && segIntersectsRect(ln.x1, ln.y1, ln.x2, ln.y2, ix0, iy0, ix1, iy1)) {
+                issues.push(
+                  `SVG#${si} line (${ln.x1},${ln.y1})->(${ln.x2},${ln.y2}) crosses text "${t.label}"`
+                );
+              }
+            }
+            for (const pg of polys) {
+              if (maskAfter(pg.idx, t.cx, t.cy, t.idx)) continue;
+              const pb = pg.b;
+              const ow = Math.min(ix1, pb.x + pb.width) - Math.max(ix0, pb.x);
+              const oh = Math.min(iy1, pb.y + pb.height) - Math.max(iy0, pb.y);
+              if (ow > 4 && oh > 4) {
+                issues.push(`SVG#${si} polygon overlaps text "${t.label}" by ${ow.toFixed(1)}x${oh.toFixed(1)}`);
+              }
+            }
+          }
+        }
+
+        for (let i = 0; i < texts.length; i++) {
+          for (let j = i + 1; j < texts.length; j++) {
+            const a = texts[i];
+            const b = texts[j];
+            if (a.ovlTok && a.ovlTok === b.ovlTok) continue;
+            const ow = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+            const oh = Math.min(a.y + a.h - 3, b.y + b.h - 3) - Math.max(a.y + 3, b.y + 3);
+            if (ow > 3 && oh > 2) {
+              issues.push(`SVG#${si} texts overlap (${ow.toFixed(1)}x${oh.toFixed(1)}): "${a.label}" vs "${b.label}"`);
             }
           }
         }
       }
 
-      // Pairwise SVG text overlap (inset y by 3px per box to absorb SVG line-box ascender/descender padding)
-      for (let i = 0; i < texts.length; i++) {
-        for (let j = i + 1; j < texts.length; j++) {
-          const a = texts[i];
-          const b = texts[j];
-          const ow = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
-          const oh = Math.min(a.y + a.h - 3, b.y + b.h - 3) - Math.max(a.y + 3, b.y + 3);
-          if (ow > 3 && oh > 2) {
-            issues.push(`SVG#${si} texts overlap (${ow.toFixed(1)}x${oh.toFixed(1)}): "${a.label}" vs "${b.label}"`);
-          }
-        }
-      }
-    }
+      return issues;
+    }, { stageSel, maxStageHeight, headerLeftSel, headerRightSel, explainerGates });
 
-    return issues;
-  }, { stageSel, maxStageHeight, headerLeftSel, headerRightSel });
+    for (const iss of frameIssues) {
+      pushUnique(`${cp.label}${iss}`);
+    }
+  }
+
+  // Timeline event-density dead-air gate (explainer mode)
+  if (explainerGates && meta.duration > 4.5 && meta.beats.length > 0) {
+    const sortedBeats = meta.beats
+      .filter((b) => b && Number.isFinite(Number(b.at)))
+      .sort((a, b) => Number(a.at) - Number(b.at));
+    let cursor = 0;
+    for (const b of sortedBeats) {
+      const start = Number(b.at);
+      const gap = start - cursor;
+      if (gap > 3.8 && b.kind !== "hold") {
+        pushUnique(`DEAD_BEAT_WINDOW: ${gap.toFixed(2)}s gap (${cursor.toFixed(2)}s..${start.toFixed(2)}s) exceeds 3.80s without semantic event or explicit hold`);
+      }
+      cursor = Math.max(cursor, start + Number(b.dur || 0));
+    }
+    const tailGap = meta.duration - cursor;
+    if (tailGap > 3.8) {
+      pushUnique(`DEAD_BEAT_WINDOW: ${tailGap.toFixed(2)}s tail gap (${cursor.toFixed(2)}s..${meta.duration.toFixed(2)}s) exceeds 3.80s`);
+    }
+  }
+
+  return allIssues;
 }
 
 async function runAudit(files, timeoutMs, playwrightFrom, opts = {}) {
@@ -417,6 +540,8 @@ function parseArgs(argv) {
     maxStageHeight: 810,
     headerLeftSelector: ".topbar .hdr-lockup",
     headerRightSelector: ".topbar .era-pill",
+    sampleTimes: "end",
+    explainerGates: false,
   };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
@@ -429,6 +554,8 @@ function parseArgs(argv) {
     else if (a === "--max-stage-height") out.maxStageHeight = parseInt(argv[++i], 10);
     else if (a === "--header-left-selector") out.headerLeftSelector = argv[++i];
     else if (a === "--header-right-selector") out.headerRightSelector = argv[++i];
+    else if (a === "--sample-times") out.sampleTimes = argv[++i];
+    else if (a === "--explainer-gates") out.explainerGates = true;
     else throw new Error(`Unknown argument: ${a}`);
   }
   return out;
@@ -463,6 +590,8 @@ const results = await runAudit(files, args.timeoutMs, args.playwrightFrom, {
   maxStageHeight: args.maxStageHeight,
   headerLeftSelector: args.headerLeftSelector,
   headerRightSelector: args.headerRightSelector,
+  sampleTimes: args.sampleTimes,
+  explainerGates: args.explainerGates,
 });
 const failed = results.filter((r) => !r.ok);
 if (args.json) {
