@@ -15,6 +15,7 @@
 - **修复双语寻源与多渠道盲区**：`query_planner.py` 修正纯年份数字误杀中文实体词缺陷（`1989 柏林墙倒塌` 完整保留中文实体与任务编号如 `Apollo 11`），补齐 `pixabay / pexels` 独立纯净视觉槽与 `ytdlp_bilibili` 中文槽；`source_fulfill.py` 解除 3 渠道硬截断并按时间线单调递增分配簇内窗口，接入 `ytdlp_editorial.inspect_anchors()` 章节/字幕/heatmap 定段与 24 小时检索缓存，`archive_org.py` 优先识别 `not public domain` 否定句式降级为 R3，`wikimedia.py` 默认拦截 `CC-BY-SA` 与非照片图标/地图，`segment_locator.py` 对 FFmpeg 扫描非零退出直接报错不再返回假干净窗口。
 - **修复音频语义塌缩、尾奏截断与双趟响度**：`audio_resolver.py` 补齐物理动作中英同义词与标题直配权重（消除 113 个中文别名塌缩至字母序前 22 条素材的问题），透传真实 `creator / source_page`；`bgm_stitcher.py` 循环拼接前预留并交叉淡化保留原曲尾奏；`mix_production_audio.py` 新增多轨定时 `sfx_cues` 混音并修正多音效输入流索引；`normalize_loudness.py` 升级真双趟 EBU R128 响度归一化；`openverse_audio.py` 支持 `--gap-receipt` 门禁校验。
 - **修复时钟累积漂移、画幅挤压、租约与质检缺口**：`production_plan.py` 改为有理数累积边界取整（`100×1.01s @ 30fps = 3030 帧` 零漂移）并严拒 `fps_den=0`；`assemble_edl.py` 自动继承 EDL v2 `metadata.width / height / fps`（不再把 `16:9 @ 24fps` 误压成 `1080×1920 @ 30fps`）；`unitctl.py` 修正 `verify_token` 接线并在 `check_unit()` 中复验 `request_hash`；`fleet_lease.py` 拦截未注册资源防绕过 `metered` 计费门禁；`qa_delivery.py` 原生解析 `production-plan/v1`、补齐无 profile 平台默认响度且在真峰值缺失时明确判失败；同步修正 `references/{standards,production-ops,delivery-and-qa,sourcing,rights-and-credits}.md` 模板与命令示例。
+- **修复 `explainer_kit.callout_mark(..., kind="highlight_sweep")` 预露空白高亮条缺陷（`scripts/explainer_kit.py`、`tests/test_explainer_kit.py`）**：因 GSAP `fromTo` 启用 `immediateRender: false`，原 SVG 默认 `opacity="0.34"` 会在触发时刻 `at` 之前提前悬空露出一整条空白荧光条（及预显文字）；现改为初始 `opacity="0"`、触发时同步淡入并左至右扫刷至 `opacity: 0.34`，并新增单元回归测试覆盖无标签与带标签两种调用。
 
 ## [4.2.0] -- 2026-12-14
 

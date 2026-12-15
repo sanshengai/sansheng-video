@@ -684,18 +684,23 @@ def callout_mark(
         svg = (
             f'<g id="{escape(mark_id)}">'
             f'<rect id="{escape(mark_id)}-bar" x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" '
-            f'rx="6" fill="{escape(color)}" opacity="0.34"/>'
+            f'rx="6" fill="{escape(color)}" opacity="0"/>'
             + (
-                f'<text x="{cx:.1f}" y="{cy + 8:.1f}" text-anchor="middle" font-size="24" '
-                f'font-weight="700" fill="#1E2622">{escape(label)}</text>'
+                f'<text id="{escape(mark_id)}-lbl" x="{cx:.1f}" y="{cy + 8:.1f}" text-anchor="middle" font-size="24" '
+                f'font-weight="700" fill="#1E2622" opacity="0">{escape(label)}</text>'
                 if label else ""
             )
             + "</g>"
         )
         js = (
-            f'tl.fromTo("#{mark_id}-bar", {{"scaleX": 0, "transformOrigin": "0% 50%"}}, '
-            f'{{"scaleX": 1, "duration": 0.42, "ease": "power2.out", "immediateRender": false}}, {round(at, 4)});'
+            f'tl.fromTo("#{mark_id}-bar", {{"scaleX": 0, "opacity": 0, "transformOrigin": "0% 50%"}}, '
+            f'{{"scaleX": 1, "opacity": 0.34, "duration": 0.42, "ease": "power2.out", "immediateRender": false}}, {round(at, 4)});'
         )
+        if label:
+            js += (
+                f'\ntl.fromTo("#{mark_id}-lbl", {{"autoAlpha": 0}}, '
+                f'{{"autoAlpha": 1, "duration": 0.25, "immediateRender": false}}, {round(at + 0.12, 4)});'
+            )
         return svg, js
     if kind == "bracket_snap":
         c = min(w, h) * 0.22

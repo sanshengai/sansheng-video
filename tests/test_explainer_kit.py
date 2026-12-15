@@ -124,3 +124,18 @@ def test_lint_plan_four_quadrants():
         "generic_label",
         "stage_too_short",
     }.issubset(codes)
+
+
+def test_callout_highlight_sweep_starts_hidden() -> None:
+    """highlight_sweep bars and labels must start opacity='0' so immediateRender:false never leaks blank pre-bars."""
+    svg_plain, js_plain = ek.callout_mark("hl1", 100, 200, 300, 36, at=3.5, kind="highlight_sweep", color="#EAB308")
+    assert 'id="hl1-bar"' in svg_plain
+    assert 'opacity="0"' in svg_plain
+    assert 'opacity="0.34"' not in svg_plain
+    assert '"opacity": 0' in js_plain and '"opacity": 0.34' in js_plain
+    assert '"immediateRender": false' in js_plain
+
+    svg_lbl, js_lbl = ek.callout_mark("hl2", 100, 200, 300, 36, at=4.0, kind="highlight_sweep", label="KEY")
+    assert 'id="hl2-lbl"' in svg_lbl
+    assert svg_lbl.count('opacity="0"') >= 2
+    assert 'tl.fromTo("#hl2-lbl"' in js_lbl
