@@ -202,6 +202,101 @@ def _jnum(v):
     return v
 
 
+def measure_cadence_stutter(
+    video: Path,
+    *,
+    duration_s: float | None = None,
+    max_dup_ratio: float = 0.08,
+    dup_pixel_threshold: float = 0.08,
+) -> dict:
+    """Detect periodic duplicate-frame stutter inside moving video segments (e.g. 24fps -> naive fps=30).
+    Distinguishes intentional static holds/title slides (moving_ratio < 0.30 -> NOT flagged) from
+    mixed-motion cadence judder (moving_ratio >= 0.30 AND dup_ratio > max_dup_ratio -> stutter_detected).
+    """
+    p = Path(video)
+    if not p.is_file() or p.stat().st_size == 0:
+        return {"checked": False, "stutter_detected": True, "max_moving_dup_ratio": 1.0,
+                "windows": [], "reason": f"MISSING_OR_EMPTY_VIDEO: {p}"}
+    try:
+        import numpy as np
+    except ImportError:
+        return {"checked": False, "stutter_detected": False, "max_moving_dup_ratio": 0.0,
+                "windows": [], "reason": "numpy unavailable; cadence check skipped"}
+
+    if duration_s is None or duration_s <= 0:
+        pr = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(p)],
+            capture_output=True, text=True,
+        )
+        try:
+            duration_s = float(pr.stdout.strip())
+        except ValueError:
+            return {"checked": False, "stutter_detected": True, "max_moving_dup_ratio": 1.0,
+                    "windows": [], "reason": "FFPROBE_DURATION_FAILED"}
+
+    if duration_s < 0.4:
+        return {"checked": False, "stutter_detected": False, "max_moving_dup_ratio": 0.0,
+                "windows": [], "reason": f"clip shorter than 0.4s ({duration_s:.2f}s)"}
+
+    if duration_s <= 3.0:
+        starts = [0.0]
+        span = min(duration_s, 2.0)
+    else:
+        span = 2.0
+        starts = sorted({round(max(0.0, min(duration_s - span, duration_s * frac)), 2)
+                         for frac in (0.15, 0.40, 0.65, 0.85)})
+
+    windows = []
+    worst_moving_dup = 0.0
+    stutter_windows = []
+    for ss in starts:
+        proc = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", f"{ss:.3f}", "-i", str(p),
+             "-t", f"{span:.3f}", "-vf", "scale=320:180",
+             "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
+            capture_output=True,
+        )
+        raw = proc.stdout or b""
+        n_frames = len(raw) // (320 * 180)
+        if n_frames < 6:
+            continue
+        frames = np.frombuffer(raw[: n_frames * 320 * 180], dtype=np.uint8).reshape(n_frames, 180, 320).astype(np.float32)
+        diffs = [float(np.mean(np.abs(frames[i] - frames[i - 1]))) for i in range(1, n_frames)]
+        dups = sum(1 for d in diffs if d < dup_pixel_threshold)
+        dup_ratio = dups / float(len(diffs))
+        moving_ratio = 1.0 - dup_ratio
+        is_moving_window = moving_ratio >= 0.30
+        is_stutter = is_moving_window and (dup_ratio > max_dup_ratio)
+        if is_moving_window:
+            worst_moving_dup = max(worst_moving_dup, dup_ratio)
+        rec = {
+            "start_s": ss,
+            "span_s": round(span, 2),
+            "frames": n_frames,
+            "dup_frames": dups,
+            "dup_ratio": round(dup_ratio, 4),
+            "moving_window": is_moving_window,
+            "stutter": is_stutter,
+        }
+        windows.append(rec)
+        if is_stutter:
+            stutter_windows.append(rec)
+
+    return {
+        "checked": len(windows) > 0,
+        "stutter_detected": len(stutter_windows) > 0,
+        "max_dup_ratio_limit": max_dup_ratio,
+        "max_moving_dup_ratio": round(worst_moving_dup, 4),
+        "stutter_windows": len(stutter_windows),
+        "windows": windows,
+        "reason": (
+            f"CADENCE_STUTTER_DETECTED: {len(stutter_windows)} moving window(s) exceed "
+            f"{max_dup_ratio*100:.1f}% duplicate frames (max={worst_moving_dup*100:.1f}%)"
+            if stutter_windows else ""
+        ),
+    }
+
+
 def build_summary_md(s):
     L = ["# 成片测量摘要", "", f"文件：{s['video']}", ""]
     ld = s["loudness"]
@@ -245,6 +340,15 @@ def build_summary_md(s):
         else:
             errs = "; ".join(f"{e.get('key', '?')}:{e.get('code')}" for e in uc.get("errors", []))
             L.append(f"- 结论：不通过（{errs or 'unit check failed'}）")
+    if s.get("cadence") is not None:
+        cd = s["cadence"]
+        L += ["", "## 流畅度与重复帧遥测", ""]
+        if not cd.get("checked"):
+            L.append(f"- 状态：未检测（{cd.get('reason') or 'skipped'}）")
+        elif cd.get("stutter_detected"):
+            L.append(f"- 结论：**检出周期性重复帧卡顿**（最大运动窗重复帧占比 {cd.get('max_moving_dup_ratio', 0)*100:.1f}% > {cd.get('max_dup_ratio_limit', 0.08)*100:.1f}%；疑似 24→30fps 硬复制或过度慢放）")
+        else:
+            L.append(f"- 结论：流畅（最大运动窗重复帧占比 {cd.get('max_moving_dup_ratio', 0)*100:.1f}%）")
     L += ["", f"原始报告：{s['report_md']}、{s['report_json']}", ""]
     return "\n".join(L)
 
@@ -257,6 +361,8 @@ def main(argv=None):
     ap.add_argument("--out", required=True, help="测量输出目录，放在工程里，如 PROJECT/qa")
     ap.add_argument("--profile-dir")
     ap.add_argument("--unit-dir", help="可选单元目录（含 unit.json）；存在时一并执行来源家族与 SHA-256 校验")
+    ap.add_argument("--fail-on-stutter", action="store_true", help="检出运动段周期性重复帧卡顿（如 24→30fps 硬复制）时返回非零退出码")
+    ap.add_argument("--max-dup-ratio", type=float, default=0.08, help="运动窗允许的最大重复帧占比（默认 0.08）")
     ap.add_argument("--json", action="store_true", help="标准输出打印 summary.json")
     args = ap.parse_args(argv)
 
@@ -335,10 +441,16 @@ def main(argv=None):
         except (OSError, ValueError) as exc:
             unit_check = {"ok": False, "checked_clips": 0, "errors": [{"code": "unit_load_failed", "message": str(exc)}], "warnings": []}
 
+    dur_s = float(report["info"].get("duration") or 0.0) or None
+    cadence = measure_cadence_stutter(video, duration_s=dur_s, max_dup_ratio=args.max_dup_ratio)
+    cadence_ok = (not args.fail_on_stutter) or (not cadence.get("stutter_detected"))
+
     unit_ok = True if unit_check is None else bool(unit_check.get("ok"))
-    all_ok = ok and unit_ok
+    all_ok = ok and unit_ok and cadence_ok
     if all_ok:
         status_str = "loudness_ok"
+    elif not cadence_ok:
+        status_str = "cadence_stutter_failed"
     elif not ok and not unit_ok:
         status_str = "loudness_and_unit_failed"
     elif not unit_ok:
@@ -353,6 +465,7 @@ def main(argv=None):
                      "measured_lufs": _jnum(lufs), "measured_true_peak": _jnum(tp),
                      "ok": ok, "reasons": reasons, "notices": notices},
         "frozen": frozen, "cuts": cuts,
+        "cadence": cadence,
         "sheets": report.get("sheets", {}),
         "report_md": str(out / "report.md"), "report_json": str(rj),
     }

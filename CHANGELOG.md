@@ -2,6 +2,9 @@
 
 ## [未发布]
 
+- **同化期帧率硬复制护栏（`scripts/conform.py`、`references/standards.md`）**：新增 `check_fps_cadence_safe(src_fps, target_fps)` 与可选 `--strict-cadence`（默认 `strict_cadence=False` 保持向后兼容），在将 `24fps` 等低帧率视频通过裸 `fps=30` 拉高帧率时输出 `cadence_safe: false` 与重复帧占比告警，严格模式直接阻断 `NAIVE_FPS_DUPLICATION`；同步在 `standards.md` 固化 24fps 原生时钟 / 光流补帧与静态长卷亚像素平移标准。
+- **交付质检运动重复帧卡顿检测（`scripts/qa_delivery.py`、`tests/test_cadence_guard.py`）**：新增 `measure_cadence_stutter()` 测量多窗口帧间像素差，自动区分有意静止的标题卡/幻灯片（运动帧 `< 30%` 零误报）与 24→30fps 硬复制造成的周期性重复帧卡顿，写入 `summary.json`/`summary.md` 的 `cadence` 字段并支持 `--fail-on-stutter` / `--max-dup-ratio` 硬拦截，附四象限回归测试。
+
 ## [4.3.0] -- 2026-12-17
 
 围绕双独立代码审查暴露的端到端接缝完成系统性加固与闭环修复，同时新增免费可商用 Pixabay Video API 可选寻源插件与 `.env` 自动加载能力；所有公开接口与 `4.2.0` 完全向后兼容。

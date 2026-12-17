@@ -151,6 +151,26 @@ def build_conform_vf(
     return vf, False
 
 
+def check_fps_cadence_safe(src_fps: float, target_fps: int) -> dict[str, Any]:
+    """Check whether conforming src_fps -> target_fps via FFmpeg fps filter risks naive frame-duplication stutter.
+    E.g., 24fps AI footage forced into 30fps without optical-flow interpolation creates ~20% periodic frozen frames.
+    """
+    if src_fps <= 0 or target_fps <= 0:
+        return {"safe": False, "code": "INVALID_FPS", "warning": f"Invalid fps values: src={src_fps}, target={target_fps}"}
+    if target_fps > src_fps + 0.5:
+        dup_pct = round((1.0 - src_fps / float(target_fps)) * 100.0, 1)
+        return {
+            "safe": False,
+            "code": "NAIVE_FPS_DUPLICATION",
+            "warning": (
+                f"Source is {src_fps:.2f}fps but target is {target_fps}fps: bare FFmpeg fps={target_fps} "
+                f"will duplicate ~{dup_pct}% of frames (visible judder/stutter). Keep native {int(round(src_fps))}fps "
+                f"clock or pre-smooth with GPU optical-flow interpolation (e.g., RIFE)."
+            ),
+        }
+    return {"safe": True, "code": "OK", "warning": ""}
+
+
 def conform_clip(
     source: Path,
     output: Path,
@@ -168,11 +188,15 @@ def conform_clip(
     ai_disclosure_note: str = "",
     hw_encode: bool = False,
     head_buffer_frames: int = 4,
+    strict_cadence: bool = False,
 ) -> dict[str, Any]:
     """Conform a clip to strict CFR, BT.709 tv range, start_time=0, physically verified mute/badge/metadata."""
     source = Path(source).resolve()
     output = Path(output).resolve()
     info = probe_video(source)
+    cadence = check_fps_cadence_safe(info["fps"], fps)
+    if strict_cadence and not cadence["safe"]:
+        raise ValueError(f"{cadence['code']}: {cadence['warning']}")
     output.parent.mkdir(parents=True, exist_ok=True)
 
     buf_s = head_buffer_frames / float(fps)
@@ -253,6 +277,8 @@ def conform_clip(
         "ai_disclosure_embedded": bool(ai_disclosure_note.strip()),
         "duration_s": round(out_info["duration_s"], 3),
         "recommended_edl_in_s": rec_in,
+        "cadence_safe": cadence["safe"],
+        "cadence_warning": cadence["warning"],
     }
 
 
@@ -346,6 +372,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--grain", action="store_true")
     ap.add_argument("--allow-slowmo", action="store_true")
     ap.add_argument("--hw-encode", action="store_true")
+    ap.add_argument("--strict-cadence", action="store_true", help="Fail closed when upsampling lower fps (e.g. 24->30fps) via naive frame duplication")
     args = ap.parse_args(argv)
     res = conform_clip(
         args.source, args.out,
@@ -357,6 +384,7 @@ def main(argv: list[str] | None = None) -> int:
         badge_text=args.badge,
         ai_disclosure_note=args.ai_disclosure,
         hw_encode=args.hw_encode,
+        strict_cadence=args.strict_cadence,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
