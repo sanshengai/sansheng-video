@@ -13,10 +13,26 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+
+QUIET_BGM_REL_THRESHOLD_DB = -28.0
+
+
+def measure_lufs(path):
+    """Measure integrated EBU R128 loudness (LUFS); returns None if silent or unmeasurable."""
+    result = subprocess.run(
+        ['ffmpeg', '-v', 'info', '-nostdin', '-i', str(path), '-af', 'ebur128', '-f', 'null', '-'],
+        capture_output=True, text=True,
+    )
+    matches = re.findall(r'I:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*LUFS', result.stderr or '')
+    if not matches:
+        return None
+    val = float(matches[-1])
+    return val if math.isfinite(val) and val > -70.0 else None
 
 
 def digest(path):
@@ -49,6 +65,7 @@ def finite(value, label):
 
 def mix(video, narration, music, output, speech_intervals, *, source_audio='reject',
         music_gain=.15, duck_gain=.03, narration_gain=1., normalize_lufs=None,
+        pre_normalize_music_lufs=None,
         parent_receipt=None, attack=.1, release=.25, narration_offset=0.,
         vocal_eq_nudge=False, sfx_cues=None):
     """Mix music at t=0, narration at its explicit offset; never truncate.
@@ -126,9 +143,12 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
             raise ValueError('event music duck exceeds actual video; repair the source timeline')
         helper = Path(__file__).with_name('production_sound_review.py').resolve()
         inputs[str(helper)] = digest(helper)
-    if normalize_lufs is not None:
+    if normalize_lufs is not None or pre_normalize_music_lufs is not None:
         from normalize_loudness import _validate_target_lufs
-        _validate_target_lufs(normalize_lufs)
+        if normalize_lufs is not None:
+            _validate_target_lufs(normalize_lufs)
+        if pre_normalize_music_lufs is not None:
+            _validate_target_lufs(pre_normalize_music_lufs)
         inputs[str(Path(__file__).with_name('normalize_loudness.py').resolve())] = digest(Path(__file__).with_name('normalize_loudness.py'))
     # Sample-wise linear envelopes: pre-duck before each known start, then
     # release after its end. The lowest envelope wins when ramps overlap.
@@ -180,10 +200,36 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
         valid_sfx.append({'file': str(sp), 'at_s': at_s, 'gain_db': gain_db, 'trim_onset_ms': trim_ms})
     filters.append(f'{lanes}amix=inputs={count}:duration=longest:normalize=0[mix]')
     commands = []
+    narration_lufs = measure_lufs(narration) if narration_gain > 0 else None
+    music_input_lufs = measure_lufs(music)
+    music_effective_lufs = music_input_lufs
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='audio-mix-', dir=output.parent) as temp:
+        music_input_path = music
+        if pre_normalize_music_lufs is not None:
+            music_norm = Path(temp) / 'music_prenorm.wav'
+            p1 = subprocess.run(
+                ['ffmpeg', '-v', 'info', '-nostdin', '-i', str(music),
+                 '-af', f'loudnorm=I={pre_normalize_music_lufs}:TP=-1.5:LRA=11:print_format=json', '-f', 'null', '-'],
+                capture_output=True, text=True,
+            )
+            jm = re.search(r'\{[^{}]*"input_i"[^{}]*\}', p1.stderr or '', re.S)
+            if jm:
+                st = json.loads(jm.group(0))
+                ln = (f'loudnorm=I={pre_normalize_music_lufs}:TP=-1.5:LRA=11:linear=true:'
+                      f'measured_I={st["input_i"]}:measured_TP={st["input_tp"]}:'
+                      f'measured_LRA={st["input_lra"]}:measured_thresh={st["input_thresh"]}:'
+                      f'offset={st["target_offset"]}')
+            else:
+                ln = f'loudnorm=I={pre_normalize_music_lufs}:TP=-1.5:LRA=11'
+            prenorm_cmd = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', str(music),
+                           '-af', ln, '-ar', '48000', '-ac', str(channels), '-c:a', 'pcm_s16le', str(music_norm)]
+            run(prenorm_cmd)
+            commands.append(prenorm_cmd)
+            music_input_path = music_norm
+            music_effective_lufs = measure_lufs(music_norm)
         candidate = Path(temp) / 'mixed.mp4'
-        command = ['ffmpeg', '-v', 'error', '-nostdin', '-i', str(video), '-i', str(narration), '-i', str(music),
+        command = ['ffmpeg', '-v', 'error', '-nostdin', '-i', str(video), '-i', str(narration), '-i', str(music_input_path),
                    *sfx_inputs,
                    '-filter_complex', ';'.join(filters), '-map', '0:v:0', '-map', '[mix]', '-c:v', 'copy',
                    '-c:a', 'aac', '-b:a', '192k', '-t', str(duration), '-movflags', '+faststart', str(candidate)]
@@ -207,6 +253,26 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
         if parent_receipt:
             verify(parent_receipt)
         shutil.move(candidate, output)
+    estimated_rel_db = None
+    bgm_warning = None
+    if music_gain > 0 and duck_gain > 0 and narration_gain > 0 and narration_lufs is not None and music_effective_lufs is not None:
+        ducked_music_db = music_effective_lufs + 20.0 * math.log10(duck_gain)
+        voice_db = narration_lufs + 20.0 * math.log10(narration_gain)
+        estimated_rel_db = round(ducked_music_db - voice_db, 1)
+        if estimated_rel_db < QUIET_BGM_REL_THRESHOLD_DB:
+            bgm_warning = (
+                f'ducked BGM estimated at {estimated_rel_db:+.1f} dB relative to narration '
+                f'(below {QUIET_BGM_REL_THRESHOLD_DB:g} dB; may sound nearly silent). '
+                f'Consider pre_normalize_music_lufs or a higher duck_gain.'
+            )
+    audio_balance = {
+        'narration_lufs': round(narration_lufs, 1) if narration_lufs is not None else None,
+        'music_input_lufs': round(music_input_lufs, 1) if music_input_lufs is not None else None,
+        'music_effective_lufs': round(music_effective_lufs, 1) if music_effective_lufs is not None else None,
+        'pre_normalize_music_lufs': pre_normalize_music_lufs,
+        'estimated_ducked_bgm_rel_db': estimated_rel_db,
+        'bgm_warning': bgm_warning,
+    }
     receipt = {'kind': 'production-audio-mix/1', 'status': 'mixed_not_reviewed',
                'inputs': inputs, 'output': str(output), 'output_sha256': digest(output),
                'commands': commands, 'source_audio': source_audio, 'speech_intervals': intervals,
@@ -215,7 +281,10 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
                'event_music_ducks': event_ducks,
                'sfx_cues': valid_sfx,
                'narration_offset': narration_offset,
-               'normalize_lufs': normalize_lufs, 'video_packets_sha256': after_video,
+               'normalize_lufs': normalize_lufs,
+               'pre_normalize_music_lufs': pre_normalize_music_lufs,
+               'audio_balance': audio_balance,
+               'video_packets_sha256': after_video,
                'duration': duration, 'anchor_basis': 'caller_supplied_block_intervals_not_word_alignment'}
     receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + '\n')
     if parent:
@@ -247,6 +316,8 @@ def main():
     parser.add_argument('--release', type=float, default=.25)
     parser.add_argument('--narration-offset', type=float, default=0.)
     parser.add_argument('--normalize-lufs', type=float)
+    parser.add_argument('--pre-normalize-music-lufs', type=float, default=None,
+                        help='Optional target LUFS to pre-normalize music before applying music_gain/duck_gain')
     parser.add_argument('--parent-receipt', type=Path)
     parser.add_argument('--vocal-eq-nudge', action='store_true', help='Carve gentle -3.5dB pocket at 1.8kHz on BGM under dialogue')
     parser.add_argument('--sfx-cues', type=Path, default=None, help='Optional JSON array of timed SFX cues [{file, at_s, gain_db, trim_onset_ms}]')

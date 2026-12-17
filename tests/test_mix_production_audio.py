@@ -232,6 +232,34 @@ class MixTests(unittest.TestCase):
         self.assertFalse(output.exists())
         self.assertFalse(output.with_suffix('.mix.json').exists())
 
+    def test_quiet_bgm_warning_pre_normalize_fix_and_silent_duck_exempt(self):
+        quiet_music = self.root / 'quiet-music.wav'
+        mixer.run(['ffmpeg', '-v', 'error', '-i', str(self.music), '-af', 'volume=-22dB', str(quiet_music)])
+        # 1. Counterexample: quiet BGM + low duck_gain triggers advisory quiet-BGM warning
+        out_warn = self.root / 'quiet-warn.mp4'
+        r_warn = mixer.mix(self.video, self.voice, quiet_music, out_warn, [[1, 2], [4, 5]],
+                           music_gain=.2, duck_gain=.06)
+        bal_warn = r_warn['audio_balance']
+        self.assertIsNotNone(bal_warn['estimated_ducked_bgm_rel_db'])
+        self.assertLess(bal_warn['estimated_ducked_bgm_rel_db'], mixer.QUIET_BGM_REL_THRESHOLD_DB)
+        self.assertIsNotNone(bal_warn['bgm_warning'])
+
+        # 2. Pre-normalizing BGM to -16 LUFS lifts quiet track cleanly and clears the warning
+        out_norm = self.root / 'quiet-prenorm.mp4'
+        r_norm = mixer.mix(self.video, self.voice, quiet_music, out_norm, [[1, 2], [4, 5]],
+                           music_gain=.35, duck_gain=.15, pre_normalize_music_lufs=-16.0)
+        bal_norm = r_norm['audio_balance']
+        self.assertAlmostEqual(-16.0, bal_norm['music_effective_lufs'], delta=1.5)
+        self.assertGreater(bal_norm['estimated_ducked_bgm_rel_db'], mixer.QUIET_BGM_REL_THRESHOLD_DB)
+        self.assertIsNone(bal_norm['bgm_warning'])
+
+        # 3. Intentional silent-under-speech duck_gain=0.0 is exempt (never false-alarms)
+        out_mute = self.root / 'intent-mute.mp4'
+        r_mute = mixer.mix(self.video, self.voice, quiet_music, out_mute, [[1, 2], [4, 5]],
+                           music_gain=.2, duck_gain=0.0)
+        self.assertIsNone(r_mute['audio_balance']['bgm_warning'])
+        self.assertIsNone(r_mute['audio_balance']['estimated_ducked_bgm_rel_db'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -215,6 +215,29 @@ class CheckReadabilityTests(unittest.TestCase):
                                   capture_output=True, text=True)
             self.assertEqual(r_ok.returncode, 0)
 
+    def test_unpaired_marks_flags_orphans_without_restricting_style(self):
+        # Clean captions across styles (intact book titles, quotes, prose, English apostrophes, empty)
+        self.assertEqual(cr.find_unpaired_marks(''), [])
+        self.assertEqual(cr.find_unpaired_marks("It's fine, don't worry."), [])
+        clean = cr.run(tl(captions=[
+            ('黛玉老老实实答了一句 只刚念了《四书》', 0, 4),
+            ('「你舅母和嫂子们不在这里吃饭。」', 4, 8),
+            ('第一条（常规标点风格不受限制）。', 8, 12),
+        ]), audience='adult')
+        self.assertNotIn('配对标点', kinds(clean))
+
+        # Rejecting counterexamples: orphan opening/closing brackets & mismatched pairs
+        for bad_text, expected_mark in (
+            ('只刚念了《四书', '《'),
+            ('这里漏了左半边」', '」'),
+            ('错配的括号「测试）', '）'),
+            ('只有一半圆括号(示例', '('),
+        ):
+            with self.subTest(bad_text=bad_text):
+                res = cr.run(tl(captions=[(bad_text, 0, 3)]), audience='adult')
+                self.assertIn('配对标点', kinds(res))
+                msg = next(n['message'] for n in res['notices'] if n['kind'] == '配对标点')
+                self.assertIn(expected_mark, msg)
 
 
 if __name__ == '__main__':

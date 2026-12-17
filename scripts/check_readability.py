@@ -35,6 +35,28 @@ _CJK = re.compile(
     r'[⺀-⿟぀-ヿ㄀-ㄯㆠ-ㇿ㐀-䶿'
     r'一-鿿가-힯豈-﫿\U00020000-\U0003134f]')
 _WORD = re.compile(r'[A-Za-z0-9]+')
+PAIRED_MARKS = (('《', '》'), ('「', '」'), ('『', '』'), ('（', '）'), ('(', ')'), ('“', '”'), ('【', '】'))
+_OPEN_TO_CLOSE = {op: cl for op, cl in PAIRED_MARKS}
+_CLOSE_TO_OPEN = {cl: op for op, cl in PAIRED_MARKS}
+
+
+def find_unpaired_marks(text):
+    """检查单条字幕内是否存在未闭合或残缺的成对标点（书名号/引号/括号）；不限制正常标点风格。"""
+    if not isinstance(text, str) or not text:
+        return []
+    stack = []
+    broken = []
+    for ch in text:
+        if ch in _OPEN_TO_CLOSE:
+            stack.append(ch)
+        elif ch in _CLOSE_TO_OPEN:
+            need = _CLOSE_TO_OPEN[ch]
+            if stack and stack[-1] == need:
+                stack.pop()
+            else:
+                broken.append(ch)
+    broken.extend(stack)
+    return broken
 
 
 def count_chars(text):
@@ -95,6 +117,10 @@ def check_captions(events, audience, limits=None):
             lines = -(-n // CAPTION_CHARS_PER_LINE)
             out.append(_notice(s, tid, '行数',
                 f'字幕 {n} 字，按每行 {CAPTION_CHARS_PER_LINE} 字约 {lines} 行，超过 {CAPTION_MAX_LINES} 行。需要拆条。'))
+        broken = find_unpaired_marks(text)
+        if broken:
+            out.append(_notice(s, tid, '配对标点',
+                f'字幕存在未闭合或残缺的成对标点（{"".join(broken)}），建议补齐或清除断行残留。'))
     return out
 
 
