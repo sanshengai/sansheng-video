@@ -239,6 +239,42 @@ class CheckReadabilityTests(unittest.TestCase):
                 msg = next(n['message'] for n in res['notices'] if n['kind'] == '配对标点')
                 self.assertIn(expected_mark, msg)
 
+    def test_highlight_reduplication_chop_and_repetition_hygiene(self):
+        # Empty / plain captions without spans trigger zero highlight notices
+        self.assertEqual(cr.check_script_alignment({}), [])
+        self.assertEqual(cr.check_script_alignment({'events': []}), [])
+        plain_tl = {'canvas': [1920, 1080], 'shots': [], 'events': [
+            {'id': 'e1', 'start': 0, 'end': 4, 'caption': '黛玉这才告了座，规规矩矩坐下'},
+        ]}
+        self.assertEqual(cr.check_script_alignment(plain_tl), [])
+
+        # Legitimate highlights (including whole AABB word & <=3 intentional callbacks) pass cleanly
+        clean_events = [
+            {'id': 'e1', 'start': 0, 'end': 4, 'caption': '黛玉这才告了座，规规矩矩坐下', 'spans': ['规规矩矩']},
+            {'id': 'e2', 'start': 4, 'end': 8, 'caption': '外祖母贾母一把搂进怀里', 'spans': ['贾母']},
+            {'id': 'e3', 'start': 8, 'end': 12, 'caption': '贾母替三春谦虚了一句', 'spans': ['贾母']},
+            {'id': 'e4', 'start': 12, 'end': 16, 'caption': '贾母一句话定下尊卑', 'spans': ['贾母']},
+            {'id': 'e5', 'start': 16, 'end': 20, 'caption': '她立刻听出弦外之音', 'spans': ['弦外之音']},
+            {'id': 'e6', 'start': 20, 'end': 24, 'caption': '把才气往里收了八分', 'spans': ['收了八分']},
+        ]
+        self.assertEqual(cr.check_script_alignment({'canvas': [1920, 1080], 'shots': [], 'events': clean_events}), [])
+
+        # Rejecting counterexamples: AABB half-word chop ('规矩' inside '规规矩矩') & >3 noisy repeats
+        bad_events = [
+            {'id': 'e1', 'start': 0, 'end': 4, 'caption': '黛玉这才告了座，规规矩矩坐下', 'spans': ['规矩']},
+            {'id': 'e2', 'start': 4, 'end': 8, 'caption': '第一句提到贾母', 'spans': ['贾母']},
+            {'id': 'e3', 'start': 8, 'end': 12, 'caption': '第二句提到贾母', 'spans': ['贾母']},
+            {'id': 'e4', 'start': 12, 'end': 16, 'caption': '第三句提到贾母', 'spans': ['贾母']},
+            {'id': 'e5', 'start': 16, 'end': 20, 'caption': '第四句提到贾母', 'spans': ['贾母']},
+            {'id': 'e6', 'start': 20, 'end': 24, 'caption': '把院子扫得干干净净', 'spans': ['干净']},
+        ]
+        notices = cr.check_script_alignment({'canvas': [1920, 1080], 'shots': [], 'events': bad_events})
+        notice_kinds = [n['kind'] for n in notices]
+        self.assertEqual(notice_kinds.count('高亮半词'), 2)
+        self.assertEqual(notice_kinds.count('高亮复现'), 1)
+        self.assertTrue(any('规规矩矩' in n['message'] for n in notices))
+        self.assertTrue(any('干干净净' in n['message'] for n in notices))
+
 
 if __name__ == '__main__':
     unittest.main()

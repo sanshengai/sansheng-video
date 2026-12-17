@@ -250,8 +250,22 @@ def _span_matches_host(token: str, host_text: str) -> bool:
     return token in host_text
 
 
+def _chops_cjk_reduplication(token: str, host_text: str) -> str | None:
+    """Detect AABB reduplication substring chops like highlighting '规矩' inside '规规矩矩'."""
+    if len(token) < 2 or not _CJK.search(token):
+        return None
+    idx = host_text.find(token)
+    while idx != -1:
+        end = idx + len(token)
+        if idx > 0 and end < len(host_text):
+            if host_text[idx - 1] == token[0] and host_text[end] == token[-1]:
+                return host_text[idx - 1:end + 1]
+        idx = host_text.find(token, idx + 1)
+    return None
+
+
 def check_script_alignment(timeline):
-    """检查双语/教学字幕与知识卡对齐：高亮词 spans 原文子串、句引用完整性、竖版安全区与卡片溢出。"""
+    """检查双语/教学字幕与知识卡对齐：高亮词 spans 原文子串、叠词半词切分与高频复现、句引用完整性、竖版安全区与卡片溢出。"""
     if not isinstance(timeline, dict):
         return []
     out = []
@@ -259,6 +273,7 @@ def check_script_alignment(timeline):
     if not isinstance(events, list):
         raise TypeError('events must be a list')
     event_ids = set()
+    hl_counts: dict[str, int] = {}
     for ev in events:
         if not isinstance(ev, dict):
             continue
@@ -273,11 +288,27 @@ def check_script_alignment(timeline):
             for sp in spans:
                 token = sp.get('text') if isinstance(sp, dict) else sp
                 if isinstance(token, str) and token.strip() and isinstance(host_text, str):
-                    if not _span_matches_host(token.strip(), host_text):
+                    tok = token.strip()
+                    if not _span_matches_host(tok, host_text):
                         out.append(_notice(
                             at, eid, '高亮子串',
-                            f'高亮词「{token}」不是本句原文「{host_text}」的精确子串（常见于词形变形未对齐），渲染将漏高亮或错位。',
+                            f'高亮词「{tok}」不是本句原文「{host_text}」的精确子串（常见于词形变形未对齐），渲染将漏高亮或错位。',
                         ))
+                    else:
+                        chopped = _chops_cjk_reduplication(tok, host_text)
+                        if chopped:
+                            out.append(_notice(
+                                at, eid, '高亮半词',
+                                f'高亮词「{tok}」切中叠词「{chopped}」中段，易造成半词变色；建议标完整词或改标核心判断/动作。',
+                            ))
+                        hl_counts[tok] = hl_counts.get(tok, 0) + 1
+    if len(events) >= 6:
+        for tok, cnt in sorted(hl_counts.items()):
+            if cnt > 3:
+                out.append(_notice(
+                    None, f'高亮「{tok}」', '高亮复现',
+                    f'同一高亮词「{tok}」在全片重复高亮 {cnt} 次，易冲淡划重点效果；建议首现标注、复现留给信息增量词。',
+                ))
 
     notes = timeline.get('notes') or timeline.get('teaching_points') or []
     if not isinstance(notes, list):
