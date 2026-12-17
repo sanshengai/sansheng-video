@@ -22,7 +22,7 @@ DEFAULT_MAX_WORDS: dict[str, int] = {
     "flow-i2v": 120,
     "flow-r2v": 150,
     "flow-t2v": 150,
-    "openweights-i2v": 220,
+    "openweights-i2v": 120,
     "openweights-h3": 260,
     "keyframe": 220,
     "legacy": 320,
@@ -1085,8 +1085,8 @@ def lint_shot_prompt(
                 ),
             })
 
-    # 9b. Single-image I2V high-risk 360-orbit / whip-pan / morph-prone handheld props (legacy single-frame modes)
-    if mode in ("i2v-still", "i2v-action", "i2v-continuous", "flow-i2v"):
+    # 9b. Single-image I2V high-risk 360-orbit / whip-pan / morph-prone handheld props
+    if mode in ("i2v-still", "i2v-action", "i2v-continuous", "flow-i2v", "openweights-i2v"):
         i2v_scope = strip_negated_clauses(" ".join(p for p in (camera, action, raw_prompt) if p) or combined)
         mo = I2V_ORBIT_OR_MORPH_PROP_RE.search(i2v_scope)
         if mo:

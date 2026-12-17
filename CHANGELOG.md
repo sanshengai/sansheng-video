@@ -8,7 +8,7 @@
 - **恢复稳定性审计默认 9.0s 尾段保护并新增开源长镜切镜检测（`scripts/audit_clip_stability.py`）**：`--cap` 默认改为 `auto`（常规/Muse/Flow 通道恢复向后兼容的 `9.0s` 硬上限保护尾段暗塌；仅 `--family openweights*` 或显式 `--cap 0` 跟随完整实测时长），并新增 `detect_scene_cuts()` 与 `--detect-cuts` 检出 10–15s 开源长镜中的自发硬切。
 - **恢复 `openweights-i2v` 单图 I2V 护栏（`scripts/lint_video_prompt.py`）**：将 `openweights-i2v` 词数预算恢复至 `120` 词并重新纳入 9b 规则（环绕/甩镜/易变形手持道具检查），`openweights-h3` 保持 `260` 词预算。
 - **修正 `openweights-h3` 编译器路径泄露与参考图编号对齐（`scripts/assemble_shot_requests.py`、`references/ai-adapters.md`）**：不再把 `depth_video` 本地文件路径拼入模型提示词正文（保留在 manifest 元数据）；FL2V 对齐头秒数按 H3 `17k+5` 帧格贴齐输出；Ref2VA 统一 `<Picture 1>` 为首帧、`<Picture 2..N>` 为参考图并输出 `ref_roles`；同步修正 `ai-adapters.md` 区分模型底层能力与现役脚本已接入能力。
-- **4.3.0 勘误**：撤回 `4.3.0` 变更说明中「所有公开接口与 `4.2.0` 完全向后兼容」的表述——`4.3.0` 曾将 `audit_clip_stability.py --cap` 默认值由 `9.0` 改为 `0`（影响既有 10s 片段尾段截断行为），现已于本版本恢复默认兼容。
+- **4.3.0 勘误**：撤回 `4.3.0` 变更说明中「所有公开接口与 `4.2.0` 完全向后兼容」的表述：`4.3.0` 曾将 `audit_clip_stability.py --cap` 默认值由 `9.0` 改为 `0`（影响既有 10s 片段尾段截断行为），现已于本版本恢复默认兼容。
 
 ## [4.4.0] -- 2026-12-17
 

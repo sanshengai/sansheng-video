@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -142,6 +143,32 @@ def judge_exposure(
     return {"status": "OK", "ok": True, "why": []}
 
 
+def detect_scene_cuts(video_path: Path, threshold: float = 0.32) -> list[float]:
+    """Detect spontaneous mid-clip scene cuts via FFmpeg scene-score filter (for 10-15s open-weights clips)."""
+    if not video_path.is_file():
+        return []
+    proc = subprocess.run(
+        [
+            "ffmpeg", "-v", "info", "-i", str(video_path),
+            "-vf", f"select='gt(scene,{float(threshold):.2f})',showinfo",
+            "-f", "null", "-",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    cuts: list[float] = []
+    for ln in (proc.stderr or "").splitlines():
+        if "pts_time:" not in ln:
+            continue
+        m = re.search(r"pts_time:\s*([0-9]+(?:\.[0-9]+)?)", ln)
+        if m:
+            t = round(float(m.group(1)), 3)
+            if t > 0.25:
+                cuts.append(t)
+    return sorted(set(cuts))
+
+
 def analyze_clip_metrics(
     *,
     lums: list[float],
@@ -149,19 +176,35 @@ def analyze_clip_metrics(
     cuts_s: list[float] | None = None,
     sample_times_s: list[float] | None = None,
     min_duration_s: float = 5.0,
-    cap_s: float | None = None,
+    cap_s: float | str | None = "auto",
     actual_duration_s: float | None = None,
+    family: str = "",
     max_lum_drift: float = 4.0,
     locked_still: bool = False,
     min_median_luma: float = 0.0,
 ) -> dict:
-    """Classify clip usability and recommend a 0.25s-aligned trim window."""
-    if cap_s is not None and float(cap_s) > 0:
-        effective_cap = max(0.0, min(float(cap_s), float(actual_duration_s))) if actual_duration_s is not None else float(cap_s)
-    elif actual_duration_s is not None:
-        effective_cap = max(0.0, float(actual_duration_s))
+    """Classify clip usability and recommend a 0.25s-aligned trim window.
+
+    `cap_s="auto"` (default) preserves backward-compatible 9.0s cap for legacy/Muse/Flow clips
+    (protecting against 9-10s tail collapse) while following full `actual_duration_s` for
+    `openweights*` 10-15s clips. Passing `cap_s=0` explicitly follows full `actual_duration_s`.
+    """
+    is_openweights = str(family or "").strip().lower().startswith("openweights")
+    if cap_s is None or (isinstance(cap_s, str) and cap_s.strip().lower() == "auto"):
+        if is_openweights and actual_duration_s is not None:
+            effective_cap = max(0.0, float(actual_duration_s))
+        elif actual_duration_s is not None:
+            effective_cap = max(0.0, min(9.0, float(actual_duration_s)))
+        else:
+            effective_cap = 9.0
     else:
-        effective_cap = 9.0
+        cap_val = float(cap_s)
+        if cap_val > 0:
+            effective_cap = max(0.0, min(cap_val, float(actual_duration_s))) if actual_duration_s is not None else cap_val
+        elif actual_duration_s is not None:
+            effective_cap = max(0.0, float(actual_duration_s))
+        else:
+            effective_cap = 9.0
     cuts = sorted(float(c) for c in (cuts_s or []) if float(c) > 0)
     win_s, win_e, win_dur = longest_cut_free_window(cuts, cap_s=effective_cap)
     if win_dur + 1e-6 < min_duration_s:
@@ -336,7 +379,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--keyframe", action="store_true", help="Audit a still keyframe image for exposure stats.")
     ap.add_argument("--intent", default="bright", choices=["bright", "low_key"], help="Expected exposure intent for --keyframe.")
     ap.add_argument("--min-duration", type=float, default=5.0, help="Required usable duration in seconds.")
-    ap.add_argument("--cap", type=float, default=0.0, help="Hard end-time cap in seconds (0 = follow actual video duration up to full clip length).")
+    ap.add_argument("--cap", default="auto", help="Hard end-time cap: 'auto' (9.0s default; full duration for openweights* family), 0 (full duration), or explicit seconds.")
+    ap.add_argument("--family", default="", help="Optional model family (e.g. openweights-h3, muse, flow-omni).")
+    ap.add_argument("--detect-cuts", action="store_true", help="Run FFmpeg scene-cut detection on input video (auto-enabled for openweights* family).")
     ap.add_argument("--max-lum-drift", type=float, default=4.0, help="Max allowed luminance range within usable window.")
     ap.add_argument("--min-median-luma", type=float, default=0.0, help="Optional [0..255] median luminance floor for bright clips.")
     ap.add_argument("--locked-still", action="store_true", help="Enable strict initial-settle trim rescue for locked stills.")
@@ -373,7 +418,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         actual_duration_s = probe_video_duration(args.input)
         lums, maes, times = sample_video_metrics(args.input, duration_s=actual_duration_s)
-        cuts = []
+        want_cuts = bool(args.detect_cuts) or str(args.family or "").strip().lower().startswith("openweights")
+        cuts = detect_scene_cuts(args.input) if want_cuts else []
 
     res = analyze_clip_metrics(
         lums=lums,
@@ -383,6 +429,7 @@ def main(argv: list[str] | None = None) -> int:
         min_duration_s=args.min_duration,
         cap_s=args.cap,
         actual_duration_s=actual_duration_s,
+        family=args.family,
         max_lum_drift=args.max_lum_drift,
         locked_still=args.locked_still,
         min_median_luma=args.min_median_luma,

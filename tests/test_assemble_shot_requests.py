@@ -529,11 +529,24 @@ def test_openweights_h3_three_section_prompt_and_fl2v_ref2va_metadata(tmp_path):
     assert "integrated_multimodal_description:" in prompt
     assert "overall_soundscape:" in prompt
     assert "non_diegetic_music: N/A" in prompt
+    # Raw control-video path stays strictly in metadata, NEVER leaked into prompt prose
+    assert "ctrl/H10_depth.mp4" not in prompt
+    # Picture numbering aligns 1:1 with start frame (<Picture 1>) + refs (<Picture 2>, <Picture 3>)
+    assert "<Picture 1> = start frame" in prompt
+    assert "<Picture 2> = char_a" in prompt
+    assert "<Picture 3> = char_b" in prompt
     assert row["end_frame"] == "frames/H10_end.png"
     assert row["refs"] == ["char_a", "char_b"]
+    assert row["ref_roles"] == ["char_a (identity only)", "char_b (identity only)"]
     assert row["depth_video"] == "ctrl/H10_depth.mp4"
     assert row["profile"] == "openweights-h3"
     assert row["backend_family"] == "openweights"
+
+    # FL2V (without refs) uses 17k+5 snapped duration (6.0s -> 158f -> 6.58s)
+    s_fl2v = dict(s_h3, id="H11", refs=[], duration=6.0)
+    p_fl2v = asr.compile_request(s_fl2v, locks, {"field": {"world": "field", "music": "calm"}}, "default", profile="openweights-h3")
+    assert "6.58-second mark" in p_fl2v
+    assert "ctrl/H10_depth.mp4" not in p_fl2v
 
 
 

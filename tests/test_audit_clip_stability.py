@@ -125,7 +125,19 @@ def test_short_clip_clamps_recommended_end_to_actual_duration():
 
 
 def test_long_14s_clip_preserves_full_duration_and_dynamic_tail_rescue():
-    # Default cap_s=None follows actual_duration_s (14.5s) instead of truncating at 9.0s
+    # Default cap_s="auto" WITHOUT openweights family preserves backward-compatible 9.0s cap (protects Muse 10s tail collapse!)
+    muse_times = [0.0, 2.0, 4.0, 6.0, 8.0, 9.0, 10.0]
+    muse_res = acs.analyze_clip_metrics(
+        lums=[45.0, 45.1, 44.9, 45.0, 45.1, 45.0, 20.0],
+        maes=[0.0, 0.8, 0.9, 1.0, 1.1, 1.0, 18.0],
+        sample_times_s=muse_times,
+        min_duration_s=5.0,
+        actual_duration_s=10.0,
+    )
+    assert muse_res["usable"] is True
+    assert muse_res["recommended_end"] == 9.0
+
+    # With family="openweights-h3" (or cap_s=0), cap_s="auto" follows full actual_duration_s (14.5s)
     times = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0]
     res = acs.analyze_clip_metrics(
         lums=[45.0] * len(times),
@@ -133,13 +145,14 @@ def test_long_14s_clip_preserves_full_duration_and_dynamic_tail_rescue():
         sample_times_s=times,
         min_duration_s=11.0,
         actual_duration_s=14.5,
+        family="openweights-h3",
     )
     assert res["usable"] is True
     assert res["status"] == "PASS"
     assert res["recommended_end"] == 14.5
     assert res["usable_duration"] == 14.5
 
-    # Tail exposure drift in final 1.5s of a 14.5s clip rescues [0.0, 13.0]
+    # Tail exposure drift in final 1.5s of a 14.5s openweights-h3 clip rescues [0.0, 13.0]
     res_tail = acs.analyze_clip_metrics(
         lums=[45.0, 45.1, 44.9, 45.0, 45.1, 45.0, 44.9, 32.0],
         maes=[0.0, 0.9, 1.0, 1.0, 1.1, 1.0, 1.0, 9.5],
@@ -147,6 +160,7 @@ def test_long_14s_clip_preserves_full_duration_and_dynamic_tail_rescue():
         min_duration_s=11.0,
         max_lum_drift=3.0,
         actual_duration_s=14.5,
+        family="openweights-h3",
     )
     assert res_tail["usable"] is True
     assert res_tail["status"] == "TAIL_TRIM_RESCUE"
@@ -160,6 +174,7 @@ def test_long_14s_clip_preserves_full_duration_and_dynamic_tail_rescue():
         sample_times_s=times,
         min_duration_s=11.0,
         actual_duration_s=14.5,
+        family="openweights-h3",
     )
     assert bad_cut["usable"] is False
     assert bad_cut["status"] == "AUTO_REJECT_CUT"

@@ -552,10 +552,15 @@ def test_openweights_h3_budget_and_multishot_opt_in():
     codes_multi = {x["code"] for x in lvp.lint_shot_prompt(dict(shot_cut, multi_shot=True), mode="openweights-h3")}
     assert "cuts_to_leak" not in codes_multi
 
-    # Word budget: 230 words passes openweights-h3 (260 cap) and warns on flow-i2v (155 cap)
+    # Word budget: 230 words passes openweights-h3 (260 cap), warns on flow-i2v & openweights-i2v (120 cap)
     words_230 = " ".join(["gentle"] * 230)
     assert "word_budget_exceeded" not in {x["code"] for x in lvp.lint_shot_prompt({"raw_prompt": words_230}, mode="openweights-h3")}
     assert "word_budget_exceeded" in {x["code"] for x in lvp.lint_shot_prompt({"raw_prompt": words_230}, mode="flow-i2v")}
+    assert "word_budget_exceeded" in {x["code"] for x in lvp.lint_shot_prompt({"raw_prompt": words_230}, mode="openweights-i2v")}
+
+    # Rule 9b restored for openweights-i2v (single-image LTX/Wan must still catch 360-orbit / whip-pan)
+    orbit_shot = {"camera": "Fast 360-degree orbit around the scholar", "action": ["holds a scroll"]}
+    assert "i2v_orbit_or_morph_prop" in {x["code"] for x in lvp.lint_shot_prompt(orbit_shot, mode="openweights-i2v")}
 
 
 

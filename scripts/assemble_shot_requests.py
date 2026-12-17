@@ -456,7 +456,11 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
 
     if profile in ("openweights-i2v", "openweights-h3"):
         end_frame = (shot.get("end_frame") or shot.get("last_frame") or "").strip()
-        dur_s = float(shot.get("duration") or shot.get("duration_s") or 6.0)
+        dur_s = float(shot.get("duration") or shot.get("duration_s") or shot.get("seconds") or 6.0)
+        raw_f = max(90, min(362, int(round(dur_s * 24))))
+        rem_f = (raw_f - 5) % 17
+        snapped_f = min(362, max(90, raw_f if rem_f == 0 else raw_f + (17 - rem_f)))
+        snapped_s = round(snapped_f / 24.0, 2)
         refs_list = shot.get("refs") or []
         refs_dict = locks.get("refs", {})
         depth_ref = shot.get("depth_video") or locks.get("depth_video")
@@ -464,23 +468,30 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
 
         if use_structured_h3:
             if refs_list:
-                ref_desc = "; ".join(
-                    f"<Picture {i}> = {r}" + (f" ({refs_dict[r]['use']})" if r in refs_dict and refs_dict[r].get("use") else "")
-                    for i, r in enumerate(refs_list, 1)
-                )
-                header = f"Reference pictures: {ref_desc}."
+                has_start = bool(shot.get("frame_image") or shot.get("first_frame"))
+                parts = []
+                ord_idx = 1
+                if has_start:
+                    parts.append("<Picture 1> = start frame (0.00 seconds)")
+                    ord_idx = 2
+                for r in refs_list:
+                    use_txt = f" ({refs_dict[r]['use']})" if r in refs_dict and refs_dict[r].get("use") else ""
+                    parts.append(f"<Picture {ord_idx}> = {r}{use_txt}")
+                    ord_idx += 1
+                header = "Reference pictures: " + "; ".join(parts) + "."
             elif end_frame:
                 header = (
                     f"How the reference pictures align with the target video — "
                     f"Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
-                    f"Picture 2 (from Shot 1) aligns with the {dur_s:.2f}-second mark of the target video."
+                    f"Picture 2 (from Shot 1) aligns with the {snapped_s:.2f}-second mark of the target video."
                 )
             else:
                 header = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced."
 
             desc_parts = [f"Camera: {sentence(shot['camera'])}"]
             if depth_ref:
-                desc_parts.append(f"Follow spatial trajectory and timing from control video {depth_ref}.")
+                # Keep raw filesystem paths strictly in manifest metadata, never in model prompt prose.
+                desc_parts.append("Follow the supplied spatial control trajectory and timing.")
             if pos:
                 desc_parts.append(sentence(pos))
             if char_anchors:
@@ -510,7 +521,7 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
 
         lock_parts = ["Exact start image as frame 1"]
         if end_frame:
-            lock_parts.append(f"end frame locked to {end_frame}")
+            lock_parts.append("end frame locked to target end keyframe")
         lock_parts.append("keep scene, subjects and lighting consistent")
         if pos:
             lock_parts.append(pos)
@@ -519,7 +530,7 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
         lock_parts.append(count_end.rstrip("."))
         lines = ["Ref Lock: " + "; ".join(lock_parts) + "."]
         if depth_ref:
-            lines.append(f"Control Video: {depth_ref}.")
+            lines.append("Motion Control: Follow supplied spatial control trajectory and timing.")
         if refs_list:
             lines.append("Image Refs: " + "; ".join(f"@image{i} = {r}" for i, r in enumerate(refs_list, 1)) + ".")
         lines.append(f"Camera: {sentence(shot['camera'])}")
@@ -830,9 +841,15 @@ def main():
                 "backend_family": backend_family_for(resolved_profiles[s["id"]]),
                 "has_dialogue": bool(str(s.get("dialogue") or "").strip()),
                 "refs": list(s.get("refs") or []),
+                "ref_roles": [
+                    f"{r} ({refs[r]['use']})" if r in refs and refs[r].get("use") else r
+                    for r in (s.get("refs") or [])
+                ],
                 "prompt": compiled_by_id[s["id"]],
                 "expected_output": f"raw/{s['id']}/v1/video.mp4",
             }
+            if s.get("frame_image"):
+                row["frame_image"] = str(s["frame_image"])
             ef = s.get("end_frame") or s.get("last_frame")
             if ef:
                 row["end_frame"] = str(ef)
