@@ -2,6 +2,8 @@
 
 ## [未发布]
 
+## [4.4.1] -- 2026-12-17
+
 - **字幕高亮对齐卫生检查（`scripts/check_readability.py`、`tests/test_check_readability.py`）**：扩展 `check_script_alignment()`，在保留原有零拦截提示风格的前提下，新增中文 AABB 叠词半词切分检测（`高亮半词`，如高亮词切中叠词中段）与多句时间线高频重复高亮提示（`高亮复现`，同词重复 `> 3` 次），不触碰无 `spans`/`highlights` 的普通字幕；同步补齐空输入、合法放行与反例单元测试。
 
 **修复与加固**
