@@ -30,11 +30,11 @@ python3 scripts/mix_production_audio.py --video render.mp4 --narration narration
 
 1. **HyperFrames `tl.seek(ts)` 跳过根时间轴 `onUpdate`**：渲染器逐帧定位只精确求值 GSAP 子补间，且静默 `tl.seek(ts)` 默认抑制事件回调。任何随时间连续演算的 Canvas/SVG 动画（波形、粒子、计数器、弹簧相机），务必使用 JS 对象属性 `setter` 驱动的线性子补间（`EX.bindClock()`：`tl.to(driver, { t: total, duration: total, ease: "none", lazy: false }, 0)`），在渲染与版式审计下均 100% 同步求值。
 2. **缩放容器禁写 `will-change: transform`**：凡是被虚拟摄像机 `scale()` 放大的 SVG/DOM 容器，切勿挂 `will-change: transform`，否则无头 Chromium 会按 1× 位图缓存再拉伸导致矢量文字严重发糊；多拍复用元素后续 `fromTo` 必设 `immediateRender: false`。
-2. **FFmpeg 裁切禁 `trim=start_frame=`**：多画幅改版或二次裁切时，时间基（timebase）变化会让 `trim=start_frame=` 静默失效或错帧；一律改用秒级 `trim=start=<s1>:end=<s2>,setpts=PTS-STARTPTS` 并核对首帧偏差。
-3. **FFmpeg 禁 `-frames:v` 与 `-c:a copy` 同用**：视频按帧数硬截断时流拷贝音频会截断尾 AAC 包引发播放爆音或时长漂移；改用 `-t <seconds>` 或明确重新编码对齐音画（`-shortest`）。
-4. **跨画幅改版保结构**：横转竖不是硬裁切左右，而是把舞台重排进 [standards.md](standards.md) 的竖屏安全区（`x 120–940`, `y 250–1500`, 字幕 `y ≤ 1600`）；字幕卡片底座保持常驻壳层，仅换内部文字避免卡片闪烁跳动。
-5. **内联 GSAP 语法前置校验**：生成 HTML 后顺手抽提内联 `<script>` 跑 `node --check`，防止语法错静默导致全片动画停在第 0 帧。
-6. **高帧率防 Seek 冻结**：嵌进 HyperFrames 的本地背景 `<video>` 资产务必重编码为 1 秒关键帧（30fps 下 `-r 30 -g 30 -keyint_min 30 -movflags +faststart`），消除渲染期稀疏关键帧告警与画面卡死。
+3. **FFmpeg 裁切禁 `trim=start_frame=`**：多画幅改版或二次裁切时，时间基（timebase）变化会让 `trim=start_frame=` 静默失效或错帧；一律改用秒级 `trim=start=<s1>:end=<s2>,setpts=PTS-STARTPTS` 并核对首帧偏差。
+4. **FFmpeg 禁 `-frames:v` 与 `-c:a copy` 同用**：视频按帧数硬截断时流拷贝音频会截断尾 AAC 包引发播放爆音或时长漂移；改用 `-t <seconds>` 或明确重新编码对齐音画（`-shortest`）。
+5. **跨画幅改版保结构**：横转竖不是硬裁切左右，而是把舞台重排进 [standards.md](standards.md) 的竖屏安全区（`x 120–940`, `y 250–1500`, 字幕 `y ≤ 1600`）；字幕卡片底座保持常驻壳层，仅换内部文字避免卡片闪烁跳动。
+6. **内联 GSAP 语法前置校验**：生成 HTML 后顺手抽提内联 `<script>` 跑 `node --check`，防止语法错静默导致全片动画停在第 0 帧。
+7. **高帧率防 Seek 冻结**：嵌进 HyperFrames 的本地背景 `<video>` 资产务必重编码为 1 秒关键帧（30fps 下 `-r 30 -g 30 -keyint_min 30 -movflags +faststart`），消除渲染期稀疏关键帧告警与画面卡死。
 
 ## 三、产品宣传片与真实网页演示工具链
 

@@ -26,7 +26,7 @@ WINDOWS = ("0-3s", "3-7s", "7-10s")
 MUSIC_NONE = "none (no background music; the score is added in post)"
 PROFILES = (
     "i2v-continuous", "legacy", "keyframe", "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous",
-    "muse-t2v", "grok-r2v", "omni-ref", "flow-i2v", "flow-r2v", "flow-t2v", "openweights-i2v",
+    "muse-t2v", "grok-r2v", "omni-ref", "flow-i2v", "flow-r2v", "flow-t2v", "openweights-i2v", "openweights-h3",
 )
 BACKEND_PROFILE_ALIASES: dict[str, str] = {
     "flow": "flow-i2v",
@@ -37,14 +37,14 @@ BACKEND_PROFILE_ALIASES: dict[str, str] = {
     "omni": "omni-ref",
     "i2v-continuous": "muse-i2v-continuous",
     "openweights": "openweights-i2v",
-    "openweights-h3": "openweights-i2v",
+    "openweights-h3": "openweights-h3",
     "openweights-ltx": "openweights-i2v",
     "openweights-wan": "openweights-i2v",
-    "h3": "openweights-i2v",
+    "h3": "openweights-h3",
 }
 DIALOGUE_CAPABLE_PROFILES = frozenset({"flow-i2v", "flow-r2v", "flow-t2v", "grok-r2v", "legacy"})
 SILENT_ONLY_PROFILES = frozenset({
-    "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous", "muse-t2v", "omni-ref", "openweights-i2v",
+    "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous", "muse-t2v", "omni-ref", "openweights-i2v", "openweights-h3",
 })
 _GROK_SLOW_RE = re.compile(r"\bslow(?:ly|er|est|ing)?\b", re.I)
 STYLE_KEYFRAME_ORDER = ("anchor", "light", "color", "texture", "composition", "mood")
@@ -74,7 +74,7 @@ def backend_family_for(profile: str) -> str:
         return "flow"
     if norm.startswith("muse-"):
         return "muse"
-    if norm == "openweights-i2v":
+    if norm in ("openweights-i2v", "openweights-h3"):
         return "openweights"
     if norm == "grok-r2v":
         return "grok"
@@ -154,7 +154,7 @@ def load(path, profile="legacy"):
         if eff_prof == "legacy":
             if locks.get("native_music") and not shot.get("music_dynamic"):
                 missing.append("music_dynamic")
-        elif eff_prof not in ("muse-i2v-still", "muse-i2v-continuous", "flow-i2v", "openweights-i2v", "keyframe") and not shot.get("action"):
+        elif eff_prof not in ("muse-i2v-still", "muse-i2v-continuous", "flow-i2v", "openweights-i2v", "openweights-h3", "keyframe") and not shot.get("action"):
             missing.append("action")
         if missing:
             raise ValueError(f"{shot.get('id', '?')} 缺字段：{', '.join(missing)}")
@@ -454,17 +454,75 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
         lines.append(_audio_line(shot))
         return "\n".join(line for line in lines if line.strip())
 
-    if profile == "openweights-i2v":
-        lock_parts = ["Exact start image as frame 1", "keep scene, subjects and lighting consistent"]
+    if profile in ("openweights-i2v", "openweights-h3"):
+        end_frame = (shot.get("end_frame") or shot.get("last_frame") or "").strip()
+        dur_s = float(shot.get("duration") or shot.get("duration_s") or 6.0)
+        refs_list = shot.get("refs") or []
+        refs_dict = locks.get("refs", {})
+        depth_ref = shot.get("depth_video") or locks.get("depth_video")
+        use_structured_h3 = (profile == "openweights-h3") or bool(shot.get("structured_av") or locks.get("structured_av"))
+
+        if use_structured_h3:
+            if refs_list:
+                ref_desc = "; ".join(
+                    f"<Picture {i}> = {r}" + (f" ({refs_dict[r]['use']})" if r in refs_dict and refs_dict[r].get("use") else "")
+                    for i, r in enumerate(refs_list, 1)
+                )
+                header = f"Reference pictures: {ref_desc}."
+            elif end_frame:
+                header = (
+                    f"How the reference pictures align with the target video — "
+                    f"Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
+                    f"Picture 2 (from Shot 1) aligns with the {dur_s:.2f}-second mark of the target video."
+                )
+            else:
+                header = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced."
+
+            desc_parts = [f"Camera: {sentence(shot['camera'])}"]
+            if depth_ref:
+                desc_parts.append(f"Follow spatial trajectory and timing from control video {depth_ref}.")
+            if pos:
+                desc_parts.append(sentence(pos))
+            if char_anchors:
+                desc_parts.append(sentence(char_anchors))
+            if shot.get("action"):
+                main, tail = _format_action_windows(shot)
+                desc_parts.append(f"{main}. {tail}.")
+            else:
+                desc_parts.append("Continuous steady progression from <Picture 1> while subjects, clothing, and lighting remain consistent.")
+            if shot.get("ambient"):
+                desc_parts.append(sentence(shot["ambient"]))
+            desc_parts.append(count_end)
+            if not shot.get("multi_shot"):
+                desc_parts.append("Single continuous take, full-frame edge to edge, no borders, no text, no logos.")
+
+            sound_parts = [p for p in (shot.get("ambience"), shot.get("foley")) if p]
+            soundscape = "; ".join(str(p).strip().rstrip(".") for p in sound_parts) + "." if sound_parts else "Very quiet, subtle natural room tone only."
+            music_spec = str(shot.get("music") or "").strip()
+            if not music_spec or music_spec.lower() in ("none", "no", "n/a", "no music"):
+                music_spec = "N/A"
+            return "\n\n".join([
+                header,
+                "integrated_multimodal_description: [Shot 1] " + " ".join(p.strip() for p in desc_parts if p and p.strip()),
+                f"overall_soundscape: {soundscape}",
+                f"non_diegetic_music: {music_spec}",
+            ])
+
+        lock_parts = ["Exact start image as frame 1"]
+        if end_frame:
+            lock_parts.append(f"end frame locked to {end_frame}")
+        lock_parts.append("keep scene, subjects and lighting consistent")
         if pos:
             lock_parts.append(pos)
         if char_anchors:
             lock_parts.append(char_anchors)
         lock_parts.append(count_end.rstrip("."))
-        lines = [
-            "Ref Lock: " + "; ".join(lock_parts) + ".",
-            f"Camera: {sentence(shot['camera'])}",
-        ]
+        lines = ["Ref Lock: " + "; ".join(lock_parts) + "."]
+        if depth_ref:
+            lines.append(f"Control Video: {depth_ref}.")
+        if refs_list:
+            lines.append("Image Refs: " + "; ".join(f"@image{i} = {r}" for i, r in enumerate(refs_list, 1)) + ".")
+        lines.append(f"Camera: {sentence(shot['camera'])}")
         if shot.get("action"):
             main, tail = _format_action_windows(shot)
             lines.append(f"Action: {main}. {tail}.")
@@ -584,6 +642,7 @@ def _lint_mode_for(profile):
         "flow-r2v": "flow-r2v",
         "flow-t2v": "flow-t2v",
         "openweights-i2v": "openweights-i2v",
+        "openweights-h3": "openweights-h3",
     }[profile]
 
 
@@ -774,6 +833,13 @@ def main():
                 "prompt": compiled_by_id[s["id"]],
                 "expected_output": f"raw/{s['id']}/v1/video.mp4",
             }
+            ef = s.get("end_frame") or s.get("last_frame")
+            if ef:
+                row["end_frame"] = str(ef)
+            if s.get("depth_video"):
+                row["depth_video"] = str(s["depth_video"])
+            if s.get("multi_shot") is True:
+                row["multi_shot"] = True
             if unit is not None:
                 ufam = unit_families[s["id"]]
                 aspect_str = str(s.get("aspect") or "16:9")

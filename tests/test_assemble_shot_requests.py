@@ -488,6 +488,55 @@ def test_unit_flag_enforces_whole_unit_pin_before_shots_filter_and_openweights_i
     assert rows[0]["request_hash"].startswith("sha256:")
 
 
+def test_openweights_h3_three_section_prompt_and_fl2v_ref2va_metadata(tmp_path):
+    locks = dict(
+        LOCKS,
+        refs={
+            "char_a": {"file": "refs/char_a.png", "use": "identity only"},
+            "char_b": {"file": "refs/char_b.png", "use": "identity only"},
+        },
+    )
+    s_h3 = shot(
+        id="H10",
+        backend="openweights-h3",
+        first_frame="courtyard gateway under warm afternoon sunlight",
+        end_frame="frames/H10_end.png",
+        refs=["char_a", "char_b"],
+        depth_video="ctrl/H10_depth.mp4",
+        camera="Slow gentle push-in",
+        action=["two figures walk steadily through the wooden gateway"],
+        ambient="bamboo leaves swaying gently",
+        end_state="both figures framed in medium shot inside the courtyard",
+        ambience="quiet courtyard air and distant bird calls",
+        foley="soft footsteps on stone flagstones",
+        characters=[],
+    )
+    p = tmp_path / "t_h3.json"
+    p.write_text(
+        json.dumps({"locks": locks, "segments": {"field": {"world": "field", "music": "calm"}}, "shots": [s_h3]}),
+        encoding="utf-8",
+    )
+    manifest_path = tmp_path / "out_h3/dispatch.json"
+    sys.argv = [
+        "x", str(p), "--out", str(tmp_path / "out_h3"),
+        "--profile", "openweights-h3", "--lint", "--manifest-json", str(manifest_path),
+    ]
+    asr.main()
+    rows = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert len(rows) == 1
+    row = rows[0]
+    prompt = row["prompt"]
+    assert "integrated_multimodal_description:" in prompt
+    assert "overall_soundscape:" in prompt
+    assert "non_diegetic_music: N/A" in prompt
+    assert row["end_frame"] == "frames/H10_end.png"
+    assert row["refs"] == ["char_a", "char_b"]
+    assert row["depth_video"] == "ctrl/H10_depth.mp4"
+    assert row["profile"] == "openweights-h3"
+    assert row["backend_family"] == "openweights"
+
+
+
 
 
 

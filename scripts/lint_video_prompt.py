@@ -22,7 +22,8 @@ DEFAULT_MAX_WORDS: dict[str, int] = {
     "flow-i2v": 120,
     "flow-r2v": 150,
     "flow-t2v": 150,
-    "openweights-i2v": 120,
+    "openweights-i2v": 220,
+    "openweights-h3": 260,
     "keyframe": 220,
     "legacy": 320,
 }
@@ -1022,8 +1023,8 @@ def lint_shot_prompt(
             "message": "Audio prompt uses menu-choice wording ('choose from:') instead of concrete ambience/foley.",
         })
 
-    # 7. CUTS TO leakage into compiled shot prompt
-    if mode != "legacy" and CUTS_TO_RE.search(combined):
+    # 7. CUTS TO leakage into compiled shot prompt (allowed only in legacy or explicit multi_shot=True)
+    if mode != "legacy" and not shot.get("multi_shot") and CUTS_TO_RE.search(combined):
         findings.append({
             "code": "cuts_to_leak",
             "severity": "error",
@@ -1047,7 +1048,7 @@ def lint_shot_prompt(
             "message": "Close-up/portrait shot uses an ultra-wide lens that distorts faces; switch to 35mm, 50mm or 85mm.",
         })
 
-    if mode in ("i2v-still", "i2v-action", "i2v-continuous", "openweights-i2v", "t2v", "r2v-dialogue", "omni-ref", *FLOW_MODES):
+    if mode in ("i2v-still", "i2v-action", "i2v-continuous", "openweights-i2v", "openweights-h3", "t2v", "r2v-dialogue", "omni-ref", *FLOW_MODES):
         has_move = cam_move or act_move or (not camera and bool(CAM_MOVE_RE.search(optics_clean)))
         if has_move and STATIC_COMPOSITION_LOCK_RE.search(strip_negated_clauses(f"{start} {raw_prompt}")):
             findings.append({
@@ -1084,8 +1085,8 @@ def lint_shot_prompt(
                 ),
             })
 
-    # 9b. Single-image I2V high-risk 360-orbit / whip-pan / morph-prone handheld props
-    if mode in ("i2v-still", "i2v-action", "i2v-continuous", "openweights-i2v", "flow-i2v"):
+    # 9b. Single-image I2V high-risk 360-orbit / whip-pan / morph-prone handheld props (legacy single-frame modes)
+    if mode in ("i2v-still", "i2v-action", "i2v-continuous", "flow-i2v"):
         i2v_scope = strip_negated_clauses(" ".join(p for p in (camera, action, raw_prompt) if p) or combined)
         mo = I2V_ORBIT_OR_MORPH_PROP_RE.search(i2v_scope)
         if mo:

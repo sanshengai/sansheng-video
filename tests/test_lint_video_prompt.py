@@ -540,6 +540,25 @@ def test_flow_short_dialogue_pauses_and_literal_sign_date_warnings_with_mutation
         assert "flow_literal_sign_or_date_risk" not in {x["code"] for x in lvp.lint_shot_prompt(bad_sign, mode="flow-i2v")}
 
 
+def test_openweights_h3_budget_and_multishot_opt_in():
+    # Default single-shot rejects CUTS TO even in openweights-h3 mode
+    shot_cut = {
+        "raw_prompt": "integrated_multimodal_description: Opening wide courtyard. CUTS TO: close-up of lantern.",
+    }
+    codes_default = {x["code"] for x in lvp.lint_shot_prompt(shot_cut, mode="openweights-h3")}
+    assert "cuts_to_leak" in codes_default
+
+    # Explicit multi_shot=True opts out of cuts_to_leak (for H3/native multi-shot scripts)
+    codes_multi = {x["code"] for x in lvp.lint_shot_prompt(dict(shot_cut, multi_shot=True), mode="openweights-h3")}
+    assert "cuts_to_leak" not in codes_multi
+
+    # Word budget: 230 words passes openweights-h3 (260 cap) and warns on flow-i2v (155 cap)
+    words_230 = " ".join(["gentle"] * 230)
+    assert "word_budget_exceeded" not in {x["code"] for x in lvp.lint_shot_prompt({"raw_prompt": words_230}, mode="openweights-h3")}
+    assert "word_budget_exceeded" in {x["code"] for x in lvp.lint_shot_prompt({"raw_prompt": words_230}, mode="flow-i2v")}
+
+
+
 
 
 

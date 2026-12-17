@@ -123,3 +123,45 @@ def test_short_clip_clamps_recommended_end_to_actual_duration():
     assert zero["usable"] is False
     assert zero["usable_duration"] == 0.0
 
+
+def test_long_14s_clip_preserves_full_duration_and_dynamic_tail_rescue():
+    # Default cap_s=None follows actual_duration_s (14.5s) instead of truncating at 9.0s
+    times = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0]
+    res = acs.analyze_clip_metrics(
+        lums=[45.0] * len(times),
+        maes=[0.0, 0.8, 0.9, 1.0, 1.1, 1.0, 1.1, 1.0],
+        sample_times_s=times,
+        min_duration_s=11.0,
+        actual_duration_s=14.5,
+    )
+    assert res["usable"] is True
+    assert res["status"] == "PASS"
+    assert res["recommended_end"] == 14.5
+    assert res["usable_duration"] == 14.5
+
+    # Tail exposure drift in final 1.5s of a 14.5s clip rescues [0.0, 13.0]
+    res_tail = acs.analyze_clip_metrics(
+        lums=[45.0, 45.1, 44.9, 45.0, 45.1, 45.0, 44.9, 32.0],
+        maes=[0.0, 0.9, 1.0, 1.0, 1.1, 1.0, 1.0, 9.5],
+        sample_times_s=times,
+        min_duration_s=11.0,
+        max_lum_drift=3.0,
+        actual_duration_s=14.5,
+    )
+    assert res_tail["usable"] is True
+    assert res_tail["status"] == "TAIL_TRIM_RESCUE"
+    assert res_tail["recommended_end"] == 13.0
+
+    # Rejecting counterexample: 14.5s clip with mid-clip hard cut at 7.0s cannot satisfy min_duration_s=11.0
+    bad_cut = acs.analyze_clip_metrics(
+        lums=[45.0] * len(times),
+        maes=[0.0] + [1.0] * (len(times) - 1),
+        cuts_s=[7.0],
+        sample_times_s=times,
+        min_duration_s=11.0,
+        actual_duration_s=14.5,
+    )
+    assert bad_cut["usable"] is False
+    assert bad_cut["status"] == "AUTO_REJECT_CUT"
+
+

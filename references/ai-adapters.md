@@ -9,7 +9,7 @@
 | **Google Flow (`omni-1.2` / `veo-lite*`)** | 写实纪录片、微距物理、动漫/英文原生对白与 48kHz 同步拟音 | 720p 24fps + 48kHz 立体声；`omni-1.2` 3–15s，`veo-lite*` 4/6/8s | `Frames` 首/尾帧双锁；`Ingredients` ≤7 参；`video edit` 局改 | **无官方 API**；单镜最多 1 张含人脸参考；单号连续 ~20–25 镜/h 易触频控 |
 | **Muse AI** | 写实/古风/绘本连续 7–10s 无声镜头 | ~704p 10s 跟随首帧比例，无原生对白 | 单首帧 I2V / T2V | 主对话串行队列；空 DOM 假阳性需三步对账；复杂对称/凹槽静物尾段易暗塌 |
 | **Grok (`reference_to_video`)** | 动漫角色一致性、强情绪英文原生对白 | 720p 24fps + 原生对白 | 首帧 + 音色参考 | 严禁 `slow*` 运动词（触发慢动作失真）；单账号周额度偏紧 |
-| **开源自托管 / 云 GPU（`openweights-i2v`：MiniMax H3 / LTX-2.5 / Wan 2.2）** | 无对白旁白科普、微距物理、自控并发的整集批量出片 | ~704p 24fps（H3 32kHz / LTX 48kHz 原生拟音；Wan 16fps 无声），5–8s | 单首帧 I2V（自动对齐横竖幅与帧数格） | `verified_lip_dialogue: false`（禁派原生口型对白）；需显存管理与逐镜实检，按时间块配合共享 GPU 池礼让 |
+| **开源自托管 / 云 GPU（`openweights-h3` / `openweights-i2v`：MiniMax H3 / LTX-2.5 / Wan 2.2）** | 无对白旁白科普、人物/古风故事片、微距物理与自控并发批量出片 | 原生 ~1 MP（H3 `1344×768` 24fps + 32kHz / LTX 48kHz / Wan 16fps 无声），可同机接神经超分（如 `RelayVSR x2` / `SeedVR2`）直出 1080p；H3 支持 **4–15s**（`17k+5` 帧格） | 首帧 I2V + 首尾帧 FL2V（`--last-frame`）+ 多参考 `Ref2VA`（图/视频/音频）+ `ControlNet-Union` 深度/姿态控镜 | `verified_lip_dialogue: false`（禁派原生口型对白）；自由散文写 `"no music"` 易触发粉红大象偷配 BGM，推荐结构化三段式 `non_diegetic_music: N/A`；高显存卡优先批跑，有外部等待者时于镜头边界礼让 |
 | **全能参考系（Seedance / 可灵 / MAGI-2）** | 参考片复刻换品换人、多图绑定物体与动作迁移 | 5–15s（视平台） | 深度/动作参考视频 + `@image1..@imageN` 多图 | 需严格对齐 `@imageN` 编号与上传顺序；商用默认剥离参考片原音轨 |
 | **Veo / Sora 开发者 API** | 正规按秒计费、高并发服务端自动化 | 720p/1080p，4–12s | I2V / T2V / 首尾帧 | 按量付费成本较高，须显式授权预算上限 |
 
@@ -26,7 +26,7 @@
 | **连续角色多参考与声线** | `Ingredients`（`r2v`，`@Character` / `@Voice`，`omni` ≤7 参 / `veo` ≤3 参） | **硬边界**：单镜最多 1 张含人脸参考，先选模型再挂参考，角色实体只锁脸不锁衣 |
 | **已过审母片局改 / 横转竖** | `video edit`（`omni`，0–5 张 `--ref`） | 改画幅仅支持本地视频文件且每账号首次传视频需人工授权；项目 UUID 局改免重传 |
 
-1. **分辨率、升采样与 24fps 容器尾差**：仅 `omni` 模型接受生成分辨率参数（`360p`/`720p`），向 Veo 系列传 `--resolution` 会前置报错；服务端 `1080p` 超分（0 积分）实测偶发 240s 超时，批产推荐直出 `720p` + 本地 FFmpeg `lanczos` 升采样（保持 24fps 加 `-g 24 -keyint_min 24`，转 30fps 进合成加 `-r 30 -g 30 -keyint_min 30`；已获原生 1080p 原片则免二次锐化）。AAC 容器常比视频流多 `0.03–0.04s`，裁剪出点锁定 `edit_out_s <= video_duration - 0.12`。
+1. **分辨率、升采样与 24fps 容器尾差**：仅 `omni` 模型接受生成分辨率参数（`360p`/`720p`），向 Veo 系列传 `--resolution` 会前置报错；服务端 `1080p` 超分（0 积分）实测偶发 240s 超时，批产推荐直出 `720p` 后经神经视频超分（如 `RelayVSR x2` / `SeedVR2` 缩回 1080p，更保清晰度）或本地 FFmpeg `lanczos` 升采样（保持 24fps 加 `-g 24 -keyint_min 24`，转 30fps 进合成加 `-r 30 -g 30 -keyint_min 30`；已获原生 1080p 原片则免二次锐化）。AAC 容器常比视频流多 `0.03–0.04s`，裁剪出点锁定 `edit_out_s <= video_duration - 0.12`。
 2. **硬边界校验与声音提示**：年龄/未成年人词、胶片齿孔词、字面标牌与引号字幕等硬拒/误拦诱因统一交 `lint_video_prompt.py` 前置拦截，不在正文堆砌词表。对白用冒号 `Speaker (timbre) says: ...`（≤2.5 英文词/秒）；动作拟音在提示词末尾加正向 `SFX: ... Ambient noise: ... No music`（实测可显著压低高频嘶声、稳定通过声学门控），静镜结合 RMS 区分真静音与 Whisper 幻觉。
 3. **长会话、上传与风控铁律**：复用单次持久化屏外有头会话（`headed` + 屏外坐标，纯 `headless` 连续约 10 镜易触风控），每 6–12 镜主动换新会话防上传选择器漂移；不做反检测魔改、不求解 CAPTCHA。超 500 KB 无损 PNG 在暂存层压 JPEG 并全局唯一命名；新 profile 首次传图/传视频各需人工点一次版权确认。提交前经租约账本记 `SUBMIT_INTENT`，撞超时先按项目列表零积分回捞；单号控在 ~20 镜/小时并绑定独立出口，遇 403/gRPC 7 立刻停跑冷却。
 4. **进阶空间控制（可选）**：复杂 3D 建筑或穿行运镜可先用 Blender 出准确比例与轨迹粗模/关键帧，再交 `omni-1.2` 做光影与环境音升华。
@@ -35,5 +35,5 @@
 
 - **Muse AI**：静态稳态镜用 `--profile muse-i2v-still`，运动镜用 `--profile i2v-continuous`（7–10s 单一平稳运动）；定机位静物避免涟漪/扫光及深凹槽高光反射防尾段暗塌；主对话串行执行并核对真实 `<video>` DOM 与有效字节，不靠纯文本回执放行。
 - **Grok (`--profile grok-r2v`)**：强于动漫角色一致与自然英语对白；禁用 `slow*` 运动词防慢放失真，对白后留 ~1s 表情收尾；多参考图体积较大，批跑时避开与大文件上传并发抢上行带宽。
-- **开源云 GPU I2V（`--profile openweights-i2v`）**：MiniMax H3 / LTX-2.5 等支持首帧锁合与原生拟音，但未验证原生口型对白（`verified_lip_dialogue: false`）；单集整批独立成集，批跑时在镜头或时间块边界检查账本 `yield_requested` 礼让短音频或并行窗口任务，下载后必须校验实际媒体时长与指纹再写回执。
+- **开源云 GPU（`--profile openweights-h3` / `openweights-i2v`）**：MiniMax H3 原生支持首尾帧（FL2V）、4–15s 长镜、`Ref2VA` 多参考与 `ControlNet-Union` 控镜，并建议经原生 `1344×768` + 神经超分（如 `RelayVSR x2`）输出 1080p（避免单步硬拉 1080p 掉出训练分布）；提示词优先走 `openweights-h3` 结构化三段式（`integrated_multimodal_description` / `overall_soundscape` / `non_diegetic_music: N/A`）防偷配 BGM；`verified_lip_dialogue: false`；批跑仅当共享账本存在外部等待者（`yield_requested > 0`）时于镜头边界礼让，下载后必核真实解码时长与指纹。
 - **全能参考系（`--profile omni-ref` / `compile_remake_plan.py`）**：Seedance 2.0 约 15s、可灵 Omni 约 10s、MAGI-2 约 6–10s；上传顺序与 `@image1..@imageN` 严格一致，只写差量替换槽位并显式锁定未替换要素（详见 [remake-swap.md](remake-swap.md)）。

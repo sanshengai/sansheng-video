@@ -149,17 +149,19 @@ def analyze_clip_metrics(
     cuts_s: list[float] | None = None,
     sample_times_s: list[float] | None = None,
     min_duration_s: float = 5.0,
-    cap_s: float = 9.0,
+    cap_s: float | None = None,
     actual_duration_s: float | None = None,
     max_lum_drift: float = 4.0,
     locked_still: bool = False,
     min_median_luma: float = 0.0,
 ) -> dict:
     """Classify clip usability and recommend a 0.25s-aligned trim window."""
-    if actual_duration_s is not None:
-        effective_cap = max(0.0, min(float(cap_s), float(actual_duration_s)))
+    if cap_s is not None and float(cap_s) > 0:
+        effective_cap = max(0.0, min(float(cap_s), float(actual_duration_s))) if actual_duration_s is not None else float(cap_s)
+    elif actual_duration_s is not None:
+        effective_cap = max(0.0, float(actual_duration_s))
     else:
-        effective_cap = float(cap_s)
+        effective_cap = 9.0
     cuts = sorted(float(c) for c in (cuts_s or []) if float(c) > 0)
     win_s, win_e, win_dur = longest_cut_free_window(cuts, cap_s=effective_cap)
     if win_dur + 1e-6 < min_duration_s:
@@ -239,13 +241,17 @@ def analyze_clip_metrics(
                 res["reason"] = f"Median clip luminance {med:.2f} is below required min_median_luma {min_median_luma:.2f}."
         return res
 
-    # Try rescuing by trimming initial settle (e.g. 1.5s) or tail dip (e.g. 8.0s)
+    # Try rescuing by trimming initial settle (1.5s / 3.0s) or tail dip (dynamic -1.5s for long clips, plus 8.0s legacy cap)
+    tail_e = round(max(win_s, win_e - 1.5), 4) if win_e > 9.5 else min(win_e, 8.0)
     candidates = [
         (max(win_s, 1.5), win_e, "EARLY_SETTLE_RESCUE"),
         (max(win_s, 3.0), win_e, "EARLY_SETTLE_RESCUE"),
-        (win_s, min(win_e, 8.0), "TAIL_TRIM_RESCUE"),
-        (max(win_s, 1.5), min(win_e, 8.0), "WINDOW_TRIM_RESCUE"),
+        (win_s, tail_e, "TAIL_TRIM_RESCUE"),
+        (max(win_s, 1.5), tail_e, "WINDOW_TRIM_RESCUE"),
     ]
+    if tail_e > 8.0:
+        candidates.append((win_s, min(win_e, 8.0), "TAIL_TRIM_RESCUE"))
+        candidates.append((max(win_s, 1.5), min(win_e, 8.0), "WINDOW_TRIM_RESCUE"))
     for cand_s, cand_e, tag in candidates:
         cand_s = snap_up(cand_s)
         cand_e = snap_down(cand_e)
@@ -288,9 +294,9 @@ def sample_video_metrics(
 
     if sample_times_s:
         times = sample_times_s
-    elif duration_s is not None and 0 < duration_s < 9.0:
+    elif duration_s is not None and duration_s > 0:
         end_t = max(0.0, duration_s - 0.1)
-        steps = 6
+        steps = max(6, min(12, int(round(end_t / 1.5))))
         times = [round(i * end_t / steps, 3) for i in range(steps + 1)]
     else:
         times = [0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0]
@@ -330,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--keyframe", action="store_true", help="Audit a still keyframe image for exposure stats.")
     ap.add_argument("--intent", default="bright", choices=["bright", "low_key"], help="Expected exposure intent for --keyframe.")
     ap.add_argument("--min-duration", type=float, default=5.0, help="Required usable duration in seconds.")
-    ap.add_argument("--cap", type=float, default=9.0, help="Hard end-time cap in seconds (default 9.0 for 10s I2V).")
+    ap.add_argument("--cap", type=float, default=0.0, help="Hard end-time cap in seconds (0 = follow actual video duration up to full clip length).")
     ap.add_argument("--max-lum-drift", type=float, default=4.0, help="Max allowed luminance range within usable window.")
     ap.add_argument("--min-median-luma", type=float, default=0.0, help="Optional [0..255] median luminance floor for bright clips.")
     ap.add_argument("--locked-still", action="store_true", help="Enable strict initial-settle trim rescue for locked stills.")

@@ -32,7 +32,7 @@ python3 scripts/unitctl.py check <unit_dir> [--dispatch-manifest <unit_dir>/disp
 1. **原子占位与单调 Fencing Token**：每次借用账号/车道/出口/GPU 时，账本一次性锁定目标资源集并返回单调递增 `generation` 令牌；远端执行端与入库门禁校验该令牌，彻底杜绝过期进程覆盖新任务结果。
 2. **本地与远端区分探活**：`liveness_kind=local` 校验本机 PID 存活，进程异常退出后过期租约自动回收；`liveness_kind=remote`（远端主机或云 GPU 任务）绝不因心跳短延迟盲抢，而是标为 `stale-unknown` 并等待远端对账或显式回收，防双跑烧额度。
 3. **全局频控门与 `SUBMIT_INTENT` 幂等**：同一出口代理的冷却期、云算力抢卡间隔（如 30s）由账本 `rate_gates` 全局强制；远端点击/提交前先登记 `SUBMIT_INTENT`，断网超时后优先按项目列表零成本回捞，避免重复提交。
-4. **单窗满载，多窗礼让（Work-Conserving Fair Share）**：只有一个窗口在跑时，允许 `claim --max all` 吃满全部可用健康渠道；第二窗口加入等待队列后，账本按权重/类型（短音频任务优先于长视频分块）对超额持仓置 `yield_requested=true`，持有方在当前镜头或时间块边界平稳释放，绝不硬杀在跑镜头。
+4. **单窗满载，多窗礼让（Work-Conserving Fair Share）**：只有一个窗口在跑时，允许 `claim --max all` 吃满全部可用健康渠道（无人抢卡绝不中途关机丢热权重）；第二窗口或短音频任务加入等待队列后，账本置 `yield_requested=true`，持有方在当前镜头边界平稳释放，绝不硬杀在跑镜头。
 5. **硬安全边界**：
    - `billing=metered`（按量付费接口）默认硬拒，必须提供显式授权凭证与预算上限方可借用。
    - 不同鉴权与计费体系（例如网页订阅额度与云端 GPU 计算节点）默认独立计量（`enforce_principal_mutex: false`），仅在同体系易冲突时按策略开启主身份互斥。

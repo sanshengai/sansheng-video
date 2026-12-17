@@ -7,7 +7,7 @@
 1. **首帧静图承担全部静态决定**：光（方向/色温）、色（主色/对比）、质（材质肌理）、构（景别/视角/外貌服装/场景布局）先由生图产出并看图审定，不把外貌和布局押给视频模型盲抽。
 2. **视频提示词只写紧凑双层 Delta（推荐 ≤ 100–130 英文词，表达开放不堆禁用清单）**：
    - **画面层（Subject & Action / Scene & Light / Camera）**：锁定首帧可见主体与方位（多人镜按画面左/中/右 + 服装锁唯一说话人，对白镜标 `Only active speaker moves lips`），只给 1 个清晰运镜与 1 个从首帧姿态自然延续的物理可见变化；不堆砌多段世界观圣经、`CUTS TO:` 或冗长负面禁词，把自然细节与节奏张力交给模型。
-   - **声音层（Sound Layer）**：按需写正向 `SFX:`（具体材质动作拟音）、`Ambient noise:`（空间氛围）或冒号对白，并显式标明 `No music`（单镜即成片例外）。
+   - **声音层（Sound Layer）**：按需写正向 `SFX:`（具体材质动作拟音）、`Ambient noise:`（空间氛围）或冒号对白；多镜头成片需禁用逐镜背景音乐——闭源通用模板写 `No music`，支持结构化音画字段的开源模型（如 `openweights-h3`）优先使用 `overall_soundscape` + `non_diegetic_music: N/A`，避免负面词触发“粉红大象”偷配 BGM。
 
 ## 二、目录即记忆与单元级后端同源锁定
 
@@ -23,7 +23,7 @@
 ```
 
 - **先小样后放量**：新画风或新后端先跑 2–3 镜高风险样本验通首帧锁合、音画与过审率再整集放量；长片无对白靠「大景尺度 → 中景关系 → 特写物理」交替呼吸。
-- **默认整单元同源，并行靠整单元分流**：同一单元只维护一份 `shots.json`，但不同模型家族在色彩、运动与原生采样率上差异明显，默认整单元由 `unit.json` 锁定单一后端家族（多渠道加速走**整集横向分流**而非同集混拼；仅当制作单明确区分镜头角色如对白 vs 空镜时，启用 `role-partitioned` 并由 `assemble_shot_requests.py --unit --lint` 全表拦截）。细节见 [production-ops.md](production-ops.md)。
+- **默认整单元同源，并行靠整单元分流**：同一单元只维护一份 `shots.json`，默认由 `unit.json` 锁定单一后端家族（多渠道并行走整单元分流，绝不静默混拼；明确按角色分区才用 `role-partitioned`）。完整三道门禁与多窗租约见 [production-ops.md](production-ops.md)。
 
 ## 二（续）、画面默认：明亮通透与宽景优先（可显式豁免）
 
@@ -49,7 +49,7 @@
 ## 四、确定性编译、机检与原片稳态筛查
 
 ```sh
-# 1. 编译镜头表（支持 flow-i2v/r2v/t2v、muse-i2v-still/action、i2v-continuous、openweights-i2v、grok-r2v、omni-ref、keyframe）
+# 1. 编译镜头表（支持 flow-i2v/r2v/t2v、muse-i2v-still/action、i2v-continuous、openweights-h3/i2v、grok-r2v、omni-ref、keyframe）
 python3 scripts/assemble_shot_requests.py shots.json --unit <unit_dir> --profile flow-i2v --lint --manifest-json out/dispatch.json --out out/
 
 # 2. 提示词与静态关键帧预检（零 error 才送生成）
