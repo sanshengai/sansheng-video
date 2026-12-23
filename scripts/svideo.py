@@ -29,6 +29,7 @@ import contextlib
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import sys
 from typing import Any
 
@@ -83,14 +84,78 @@ def _discover_audio_catalog(explicit: Path | None = None, profile_dir: str | Non
     return None
 
 
+def _discover_library_tool(profile_dir: str | None = None) -> Path | None:
+    """Profile-owned library that speaks cue protocol 1. It knows usage notes, rejections and history; the generic catalog does not."""
+    prof = _load_setup_mod().profile(profile_dir)
+    cfg = ((prof or {}).get("configuration") or {}).get("media_library") or {}
+    if cfg.get("cue_protocol") != 1 or not cfg.get("tool"):
+        return None
+    tool = Path(str(cfg["tool"])).expanduser()
+    tool = tool if tool.is_absolute() else Path(prof["root"]) / tool
+    if not tool.is_file():
+        raise SystemExit("profile media_library.tool is declared but missing; fix the profile instead of sourcing elsewhere")
+    return tool.resolve()
+
+
+def _ask_library(tool: Path, cues: list[dict[str, Any]], project: str) -> list[dict[str, Any]]:
+    """Cue protocol 1: JSON {project, cues} on stdin -> {results: [...]} shaped like audio_resolver output.
+
+    A broken library is an error, never a silent licence to source or generate elsewhere.
+    """
+    sent = [{**c, "class_hint": ar.canonical_class(c.get("class_id"))} for c in cues]
+    proc = subprocess.run([sys.executable, str(tool), "cue"], input=json.dumps({"project": project, "cues": sent}, ensure_ascii=False),
+                          capture_output=True, text=True, timeout=120)
+    try:
+        results = json.loads(proc.stdout)["results"]
+    except (ValueError, KeyError, TypeError):
+        raise SystemExit(f"media library tool failed: {(proc.stderr or proc.stdout).strip()[:400]}")
+    if not isinstance(results, list) or len(results) != len(cues):
+        raise SystemExit("media library tool returned a mismatched result count")
+    return results
+
+
+def _unresolved_audio(cues: list[Any]) -> list[str]:
+    """Cues that would silently vanish from the mix."""
+    bad = []
+    for i, c in enumerate(cues):
+        if not isinstance(c, dict):
+            bad.append(f"cue-{i + 1}: not an object"); continue
+        name, sel = str(c.get("id") or f"cue-{i + 1}"), c.get("resolved")
+        if c.get("skip"):
+            continue
+        if not isinstance(sel, dict) or not sel.get("file_path"):
+            bad.append(f"{name}: unresolved")
+        elif not Path(str(sel["file_path"])).is_file():
+            bad.append(f"{name}: file missing")
+        elif c.get("kind", "music") != "music" and c.get("at_s") is None:
+            bad.append(f"{name}: no at_s")
+    if sum(1 for c in cues if isinstance(c, dict) and c.get("kind", "music") == "music" and not c.get("skip")) > 1:
+        bad.append("more than one music cue: this command mixes one continuous track; pre-edit the music or mix with mix_production_audio.py")
+    return bad
+
+
 def _unwrap_plan(raw: dict[str, Any]) -> dict[str, Any]:
     if isinstance(raw, dict) and "plan" in raw and isinstance(raw["plan"], dict) and "shots" not in raw:
         return raw["plan"]
     return raw
 
 
-def _resolve_plan_audio_cues(plan: dict[str, Any], catalog_path: Path) -> dict[str, Any]:
+def _resolve_plan_audio_cues(plan: dict[str, Any], catalog_path: Path | None, tool: Path | None = None) -> dict[str, Any]:
     """Batch-resolve every unresolved cue in `plan['audio_cues']` and write results back in place."""
+    if tool is not None:
+        todo = [(i, c) for i, c in enumerate(plan.get("audio_cues") or []) if isinstance(c, dict) and not c.get("resolved") and not c.get("skip")]
+        answers = _ask_library(tool, [{"under_dialogue": c.get("kind", "music") == "music", **c, "id": str(c.get("id") or f"cue-{i + 1}")} for i, c in todo],
+                               str(plan.get("project") or "")) if todo else []
+        missing = []
+        for (i, cue), ans in zip(todo, answers):
+            if ans.get("status") == "matched":
+                cue["resolved"], cue["match_tier"] = ans["selected"], ans.get("match_tier")
+                cue.pop("gap_receipt", None)
+            else:
+                cue["gap_receipt"] = ans.get("gap_receipt")
+                missing.append({"id": cue.get("id") or f"cue-{i + 1}", **(ans.get("gap_receipt") or {})})
+        return {"catalog": "profile-library", "matched": len(todo) - len(missing), "gaps": missing}
+    assert catalog_path is not None
     cat = ar.load_catalog(catalog_path)
     recent: dict[str, list[str]] = {"music": [], "sfx": [], "ambience": []}
     matched = 0
@@ -149,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     p_res.add_argument("--audio-catalog", type=Path, default=None, help="Audio catalog_v3.json (auto-discovered if omitted)")
     p_res.add_argument("--resolve-audio", action="store_true", help="Also resolve plan['audio_cues'] when --plan is given")
     p_res.add_argument("--audio-kind", choices=("music", "sfx", "ambience"), default="music")
+    p_res.add_argument("--audio-brief", default=None, help="Plain-language need, e.g. '国风 史诗 60秒' (profile library only)")
     p_res.add_argument("--audio-class", default=None)
     p_res.add_argument("--audio-mood", default=None)
     p_res.add_argument("--audio-action", default=None)
@@ -213,9 +279,10 @@ def main(argv: list[str] | None = None) -> int:
             fres = sf.fulfill_plan(data, args.work_dir, capabilities=caps, dry_run=args.dry_run, verdicts=verdicts)
             audio_summary = None
             if (args.resolve_audio or args.audio_catalog or data.get("audio_cues")) and not args.dry_run:
-                cat_path = _discover_audio_catalog(args.audio_catalog, args.profile_dir)
-                if cat_path and fres["plan"].get("audio_cues"):
-                    audio_summary = _resolve_plan_audio_cues(fres["plan"], cat_path)
+                tool = None if args.audio_catalog else _discover_library_tool(args.profile_dir)
+                cat_path = None if tool else _discover_audio_catalog(args.audio_catalog, args.profile_dir)
+                if (tool or cat_path) and fres["plan"].get("audio_cues"):
+                    audio_summary = _resolve_plan_audio_cues(fres["plan"], cat_path, tool)
                     Path(fres["fulfilled_plan_path"]).write_text(
                         json.dumps(fres["plan"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
                     )
@@ -226,6 +293,17 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if fres.get("ok", True) else 1
 
         # Case 2: Single-shot local-first audio lookup (auto-discovers catalog_v3.json!)
+        tool = None if args.audio_catalog else _discover_library_tool(args.profile_dir)
+        if tool:
+            ares = _ask_library(tool, [{
+                "id": "lookup", "kind": args.audio_kind, "brief": args.audio_brief, "class_id": args.audio_class, "mood": args.audio_mood,
+                "energy": args.audio_energy, "texture": args.audio_texture, "action": args.audio_action, "scene": args.audio_scene,
+                "under_dialogue": args.under_dialogue, "event_window_ms": args.event_window_ms, "lookup_only": True,
+            }], args.project)[0]
+            print(json.dumps(ares, ensure_ascii=False, indent=2))
+            return 0 if ares["status"] == "matched" else 1
+        if args.audio_brief:
+            raise SystemExit("--audio-brief needs a profile library; use --audio-class/--audio-mood with a catalog")
         cat_path = _discover_audio_catalog(args.audio_catalog, args.profile_dir)
         if not cat_path:
             raise SystemExit("Provide --plan, or --audio-catalog (or set SANSHENG_AUDIO_CATALOG in .env)")
@@ -249,6 +327,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "build":
         data = _unwrap_plan(json.loads(args.plan_json.read_text(encoding="utf-8")))
+        if args.assemble and args.narration and (lost := _unresolved_audio(data.get("audio_cues") or [])):
+            print(json.dumps({"ok": False, "stage": "audio", "error": "refusing to render while audio cues would be dropped silently",
+                              "cues": lost, "fix": "resolve them, pin asset_id, or set skip=true for deliberate silence"}, ensure_ascii=False, indent=2))
+            return 1
+        if args.narration and not args.narration.is_file():
+            raise SystemExit("--narration file not found")
         work_root = args.out_edl.resolve().parent
         work_root.mkdir(parents=True, exist_ok=True)
 
@@ -337,7 +421,12 @@ def main(argv: list[str] | None = None) -> int:
                                 "gain_db": float(c.get("gain_db", -6.0)),
                                 "trim_onset_ms": int(((sel.get("transient_ms") or {}).get("onset_ms")) or 0),
                             })
-                if bgm_cue:
+                if bgm_cue is None:
+                    # No music is a valid choice; narration and SFX must still reach the film
+                    stitched_bgm, sel_bgm = work_root / "_no_music.wav", {}
+                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t",
+                                    f"{float(edl['metadata']['total_duration']) + 0.5:.3f}", str(stitched_bgm)], check=True)
+                else:
                     sel_bgm = bgm_cue["resolved"]
                     stitched_bgm = work_root / "_stitched_bgm.wav"
                     with contextlib.redirect_stdout(sys.stderr):
@@ -346,27 +435,23 @@ def main(argv: list[str] | None = None) -> int:
                             target_duration_s=float(edl["metadata"]["total_duration"]) + 0.5,
                             loop_window_ms=sel_bgm.get("loop_window_ms"),
                         )
-                    intervals = json.loads(args.speech_intervals.read_text(encoding="utf-8")) if args.speech_intervals else [[0.0, float(edl["metadata"]["total_duration"])]]
-                    for p_clean in (out_mp4, out_mp4.with_suffix(".mix.json")):
-                        if p_clean.exists():
-                            p_clean.unlink()
-                    with contextlib.redirect_stdout(sys.stderr):
-                        mix_res = mpa.mix(
-                            cur_video, args.narration.resolve(), stitched_bgm, out_mp4,
-                            intervals,
-                            source_audio="reject",
-                            vocal_eq_nudge=(sel_bgm.get("dialogue_fit") == "duck_required"),
-                            normalize_lufs=args.target_lufs,
-                            sfx_cues=sfx_list,
-                        )
-                    result["output_mp4"] = str(out_mp4)
-                    result["mix_duration_s"] = mix_res["duration"]
-                    result["sfx_mixed"] = len(sfx_list)
-                else:
-                    if out_mp4.exists():
-                        out_mp4.unlink()
-                    cur_video.replace(out_mp4)
-                    result["output_mp4"] = str(out_mp4)
+                intervals = json.loads(args.speech_intervals.read_text(encoding="utf-8")) if args.speech_intervals else [[0.0, min(float(edl["metadata"]["total_duration"]), float(mpa.probe(args.narration.resolve())["format"]["duration"]))]]
+                for p_clean in (out_mp4, out_mp4.with_suffix(".mix.json")):
+                    if p_clean.exists():
+                        p_clean.unlink()
+                with contextlib.redirect_stdout(sys.stderr):
+                    mix_res = mpa.mix(
+                        cur_video, args.narration.resolve(), stitched_bgm, out_mp4,
+                        intervals,
+                        source_audio="reject",
+                        vocal_eq_nudge=(sel_bgm.get("dialogue_fit") == "duck_required"),
+                        normalize_lufs=args.target_lufs,
+                        sfx_cues=sfx_list,
+                    )
+                result["output_mp4"] = str(out_mp4)
+                result["mix_duration_s"] = mix_res["duration"]
+                result["sfx_mixed"] = len(sfx_list)
+                result["music_mixed"] = bool(sel_bgm)
             else:
                 if out_mp4.exists():
                     out_mp4.unlink()

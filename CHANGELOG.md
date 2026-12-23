@@ -2,6 +2,15 @@
 
 ## [未发布]
 
+**改进**
+- **素材取用统一为一套次序（`SKILL.md`、`references/audio-and-media.md`、`references/transitions.md`）**：系列锁定件 → 镜头原声与匹配剪辑 → 素材库 → 在线开源 → 生成，配乐、音效、环境声、转场、品牌件同一张表；补充声音清单字段与回执读法。
+- **自动出片改由 profile 素材库选声音（`scripts/svideo.py`、`setup.py`）**：profile 的 `media_library` 声明 `cue_protocol: 1` 后，`resolve` 把整份声音清单交给该库，新增 `--audio-brief`；没把握时返回 `needs_menu_review` 且不放行外寻或生成，库工具出错即停。未声明协议或显式传 `--audio-catalog` 时行为不变。
+- **能力快照提示先读什么（`setup.py`）**：新增 `read_before_sourcing` 与 `audio_library.library_first`，只含相对路径。
+
+**修复**
+- **没有配乐时旁白与音效被静默丢弃（`scripts/svideo.py`）**：`build --assemble --narration` 原先在没有选中配乐时直接输出无声画面并报告成功；现改为正常混入旁白与音效。声音清单里有未落实、缺文件、点音效没写时间或多条配乐时，出片前停下并逐条列出；有意留白写 `skip: true`。
+- **旁白比画面短时出片报错（`scripts/svideo.py`）**：未传 `--speech-intervals` 时默认人声区间取旁白实际时长，不再误用整片时长。
+
 ## [4.4.3] -- 2026-12-23
 
 **修复**

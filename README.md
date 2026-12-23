@@ -71,7 +71,7 @@ python3 setup.py --check --runtime /path/to/project/node_modules/hyperframes --b
 
 | 模块 | 能做什么 / 需用户自备 | 不启用会怎样 / 如何启用 |
 |---|---|---|
-| **私有 Profile 与本地音频库** | 注入自有品牌 Logo/色板、本地 UCS-Lite 精简配乐音效库（`catalog_v3.json`）与自定义响度/封面/上云工具 | 使用项目自选中性配置；运行 `python3 setup.py` 或设置 `SANSHENG_VIDEO_PROFILE_DIR` / `SANSHENG_AUDIO_CATALOG` |
+| **私有 Profile 与本地音频库** | 注入自有品牌 Logo/色板、本地 UCS-Lite 精简配乐音效库（`catalog_v3.json`）与自定义响度/封面/上云工具；素材库声明 `cue_protocol: 1` 后由它统一挑选声音，没把握会停下而不是乱配 | 使用项目自选中性配置；运行 `python3 setup.py` 或设置 `SANSHENG_VIDEO_PROFILE_DIR` / `SANSHENG_AUDIO_CATALOG` |
 | **新闻/公开视频分段截取（`yt-dlp`）** | `ytdlp_editorial.py` 按章节/字幕/heatmap 零全片下载抓取 R3 时事与发布会短片段 | Internet Archive / Wikimedia / NASA 三条零 Key 渠道照常工作；装好 `yt-dlp` 自动解锁 |
 | **可选免费图库插件（`PIXABAY_API_KEY` / `PEXELS_API_KEY`）** | 为现代办公/城市 B-roll 增加 Pixabay（当前免费秒发 Key，内置 24h 缓存）或既有 Pexels CC0 通道 | 默认零 Key 已覆盖历史档案、新闻实拍与真实老照片；写入 `.env` 自动生效 |
 | **浏览器布局与 Seek 巡检** | `audit_svg_dom_layout.mjs` 拦 SVG 碰撞溢出、`check_timeline_seek.py` 验帧序稳定性；需 Playwright | 跳过浏览器巡检，其余工具正常；安装 Playwright 后用 `setup.py --check --browser-checks` |

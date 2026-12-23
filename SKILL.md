@@ -13,7 +13,7 @@ metadata:
 
 ## 第一步：能力探测与统一入口（`scripts/svideo.py`）
 
-1. 局改先定位工程和影响段。开工先在 Skill 根执行 `python3 scripts/svideo.py capabilities`（或 `python3 setup.py --capabilities --json`）获取实时本机能力快照（零 Key 渠道、可选 Key、硬编与本地音频库状态）；启用私有并发资源池时再跑 `python3 setup.py --check-fleet`。
+1. 局改先定位工程和影响段。开工先在 Skill 根执行 `python3 scripts/svideo.py capabilities`（或 `python3 setup.py --capabilities --json`）获取实时本机能力快照（零 Key 渠道、可选 Key、硬编与本地音频库状态）；启用私有并发资源池时再跑 `python3 setup.py --check-fleet`。快照里的 `read_before_sourcing` 有值时，选任何配乐、音效、转场或品牌件之前先读完这些文件。
 2. **混合媒介全自动总管入口（推荐用于时事/历史/商业/科技/科普混编）**：
    - 生成累计零漂移计划 + 离线初筛报价（`0` 网络请求）：`python3 scripts/svideo.py plan work/plan.json --out work/triaged.json --quote-only`
    - 簇化寻源 + 音频批量解析（未附 `--verdicts` 时进入 `PENDING_VISUAL_REVIEW` 并产出单张拼图 `sourcing_montage.png` 供多模态验片；支持 `--verdicts` 正式晋升 `ADMITTED`）：`python3 scripts/svideo.py resolve --plan work/triaged.json --work-dir work/ [--verdicts work/verdicts.json] --resolve-audio`
@@ -31,7 +31,7 @@ metadata:
 
 4. **共享正交底座（按需读取，单真源零重复）**：
    - 制作单模板与全包唯一数字标准（帧率 / 响度 / 安全区 / 读速 / 转场时长）→ [standards.md](references/standards.md)
-   - 生成期/分镜级 12 种转场工具箱与防眩晕编排纪律 → [transitions.md](references/transitions.md)
+   - 生成期/分镜级 12 种转场工具箱、四级取用次序与防眩晕编排纪律 → [transitions.md](references/transitions.md)
    - 本地优先 UCS-Lite 精简音频库（10 BGM + 12 SFX + 10%–20% 凑合容差 + 节拍循环拼接 + 确定性包络混音）→ [audio-and-media.md](references/audio-and-media.md)
    - 封面、在线流媒体导出、浅层打包与干净上下文独立评审 → [delivery-and-qa.md](references/delivery-and-qa.md)
 
@@ -46,7 +46,7 @@ metadata:
 1. **事实与诚实边界**：不编造事实、数据或界面状态；`truth_mode="exact"` 的历史/新闻镜头寻源失败时走真实历史照片缓推或代码图解，**严禁用写实 AI 冒充真实历史影像**；AI 镜头带显式/隐式生成标识；未试听如实标「待验」，不代填人工批准。
 2. **授权、中性版权与零虚假绿灯**：不自动安装 latest、不未经授权调用按量付费接口或对外发布；中性版权（默认 `auto_neutral`）下 R3 时事/纪录片短引须经 `conform.py` 真实物理静音、限长（国内 ≤5.5s / 海外 ≤6.5s）并烧入来源微标后才放行，绝不虚构校验布尔值或占位哈希；R4 水印/搬运硬拦截且**严禁镜像/变速规避指纹**。
 3. **单一时间源**：混合成片以整数帧 `production_plan.json` → `EDL JSON v2` 为唯一真源（单线路线 B 保留 `timeline.json` 兼容）；改动时间数据必重建下游派生，修订产出新文件名并保留旧版。
-4. **声音本地优先与明确决定**：每镜/每段明确「保留原声 / 补素材 / 有意留白」；补音强制先查本地精简音频库（软偏好支持 10%–20% 容差直接采用），仅持正式 `gap_receipt` 才外寻或生成；统一登记 `source-ledger.json` 并派生 `ATTRIBUTION.md`；录屏交付前必检脱敏。
+4. **素材先用现成的、声音明确决定**：配乐、音效、转场、品牌件按 [audio-and-media.md](references/audio-and-media.md) 的统一次序取：系列锁定件 → 镜头原声 → 素材库 → 外寻 → 生成，前一级明确没有才进下一级，仅持 `fallback_allowed: true` 的 `gap_receipt` 才外寻或生成；每镜/每段明确「保留原声 / 补素材 / 有意留白」，声音没落实不出片；统一登记 `source-ledger.json` 并派生 `ATTRIBUTION.md`；录屏交付前必检脱敏。
 5. **跨 Skill 清晰分工**：纯静图与视频首帧静图交图像生成 Skill（本 Skill 只做历史真实照片寻源，不建通用图片库）；拉片拆解他人视频交视频分析 Skill；社媒分发交分发 Skill（经 `publish-manifest.json` 交接）。
 
 ## 分路线终态门禁（交付前逐项有证据）

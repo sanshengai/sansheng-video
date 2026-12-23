@@ -211,7 +211,14 @@ def capabilities(profile_dir=None) -> dict:
             "configured": bool(media_cfg.get("root")) or bool(cat_env),
             "catalog_v3_ready": cat_exists,
             "has_tool": bool(media_cfg.get("tool")),
+            # Profile library answers cues itself: `svideo resolve` delegates to it instead of the generic catalog
+            "library_first": bool(media_cfg.get("tool")) and media_cfg.get("cue_protocol") == 1,
         },
+        # Relative to profile/. Read these before choosing any music, SFX, transition or brand asset.
+        "read_before_sourcing": [
+            f"profile/{x}" for x in (cfg.get("context_file"), media_cfg.get("usage"))
+            if isinstance(x, str) and x and not Path(x).is_absolute() and ".." not in Path(x).parts
+        ],
         "fleet": fleet_info,
     }
 
