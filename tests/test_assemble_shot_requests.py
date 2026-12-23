@@ -143,6 +143,132 @@ def test_distilled_muse_i2v_profiles_omit_style_world_and_cuts_to(tmp_path):
     assert "CUTS TO" not in act_txt
 
 
+@pytest.mark.parametrize("profile,duration", [
+    ("muse-i2v-still", 4), ("muse-i2v-action", 6),
+    ("muse-i2v-continuous", 13), ("muse-t2v", 30),
+])
+def test_muse_explicit_duration_without_beats_preserves_untimed_actions(tmp_path, profile, duration):
+    s = shot(seconds=3.5, muse={"requested_seconds": duration, "audio": "mute"},
+             action="" if profile.endswith("still") else ["opens", "closes", "opens"],
+             end_state="open", foley="old sound")
+    del s["ambience"]
+    asr.load(table(tmp_path, [s]), profile=profile)
+    prompt = asr.compile_request(s, LOCKS, {}, profile=profile)
+    assert f"Timeline: 0-{duration}s " in prompt
+    assert "second 7" not in prompt and "4-10s" not in prompt
+    if profile.endswith("still"):
+        assert "hold exact start poses" in prompt
+    else:
+        assert "opens; closes; opens; open." in prompt
+    assert "Audio: mute" in prompt and "old sound" not in prompt and "room tone" not in prompt
+    assert ("Exact start image" in prompt) == ("i2v" in profile)
+
+
+def test_muse_beats_guide_prompt_and_manifest_without_implying_ref_uploads(tmp_path, monkeypatch):
+    locks = dict(LOCKS, refs={"girl": {"file": "face.png", "use": "identity"}})
+    muse = {"requested_seconds": 12, "audio": "ambient", "beats": [
+        {"start": 0, "end": 2.5, "action": "leaves drift", "sound": "dry rustle"},
+        {"start": 2.5, "end": 12, "action": "a bird lands", "sound": "wings flutter"},
+    ]}
+    s = shot(seconds=8.75, muse=muse, aspect="9:16", refs=["girl"], frame_image="open.png")
+    for key in ("action", "end_state", "ambience"):
+        del s[key]
+    (tmp_path / "open.png").write_bytes(b"first frame")
+    text_only = shot(id="S02", profile="muse-t2v", muse=muse)
+    p = tmp_path / "shots.json"
+    p.write_text(json.dumps({"locks": locks, "shots": [s, text_only]}))
+    out = tmp_path / "out"
+    manifest = out / "dispatch.json"
+    monkeypatch.setattr(sys, "argv", ["x", str(p), "--out", str(out), "--lint", "--manifest-json", str(manifest)])
+    asr.main()
+    row, t2v = json.loads(manifest.read_text())
+    assert row["seconds"] == 8.75 and row["muse"] == muse and row["aspect"] == "9:16"
+    assert row["frame_image"] == str((tmp_path / "open.png").resolve())
+    assert row["refs"] == ["girl"] and row["ref_roles"] == ["girl (appearance guide only)"]
+    assert "frame_image" not in t2v and "aspect" not in t2v
+    for r in (row, t2v):
+        assert "0-2.5s leaves drift; 2.5-12s a bird lands" in r["prompt"]
+        assert "0-2.5s dry rustle; 2.5-12s wings flutter" in r["prompt"]
+        assert "no music, no speech" in r["prompt"]
+        assert "open.png" not in r["prompt"] and "face.png" not in r["prompt"]
+    text = (out / "all.txt").read_text()
+    assert "edit 8.75s, request 12s" in text and "appearance guides only: girl" in text
+    assert "first frame: open.png" in text and str(tmp_path) not in text and "edit ?s" not in text
+    assert "attach in this order" not in text
+
+
+@pytest.mark.parametrize("opts", [
+    None, {}, [], {"requested_seconds": 6}, {"audio": "mute"},
+    {"requested_seconds": 6, "audio": "music"},
+    {"requested_seconds": 6, "audio": "mute", "beats": []},
+    {"requested_seconds": 6, "audio": "mute", "beat": []},
+    *[{"requested_seconds": n, "audio": "ambient"} for n in (3, 31, True, 6.0, "6")],
+])
+def test_muse_rejects_empty_malformed_or_out_of_range_options(tmp_path, opts):
+    with pytest.raises(ValueError, match="S01 muse"):
+        asr.load(table(tmp_path, [shot(muse=opts)]), profile="muse")
+
+
+@pytest.mark.parametrize("overrides", [
+    {"seconds": 6.1}, {"seconds": 0}, {"seconds": True}, {"duration": 8},
+    {"dialogue": "Hello"}, {"aspect": "1:1"}, {"profile": "flow-i2v"},
+    {"profile": "muse-t2v", "action": " "}, {"profile": "muse-i2v-action", "action": [{}]},
+    {"profile": "muse-t2v", "frame_image": "ref.png"}, {"frame_image": "missing.png"},
+])
+def test_muse_rejects_conflicting_shot_fields_before_writing(tmp_path, overrides):
+    s = shot(muse={"requested_seconds": 6, "audio": "ambient"}, **overrides)
+    with pytest.raises(ValueError, match="S01"):
+        asr.load(table(tmp_path, [s]), profile="muse")
+
+
+@pytest.mark.parametrize("change", [
+    {"start": 3}, {"start": 1}, {"start": "2"}, {"end": 2}, {"end": 5}, {"end": 7},
+    {"end": float("nan")}, {"action": " "}, {"sound": "rain"}, {"sound": []},
+])
+def test_muse_rejects_gaps_overlaps_incomplete_beats_and_muted_sounds(change):
+    beats = [{"start": 0, "end": 2, "action": "opens"},
+             dict({"start": 2, "end": 6, "action": "closes"}, **change)]
+    s = shot(muse={"requested_seconds": 6, "audio": "mute", "beats": beats})
+    with pytest.raises(ValueError, match="muse.beats"):
+        asr.compile_request(s, LOCKS, {}, profile="muse-i2v-action")
+
+
+def test_muse_lint_checks_actual_beats_instead_of_legacy_action():
+    s = shot(camera="Locked-off tripod", action="stays still",
+             muse={"requested_seconds": 6, "audio": "mute", "beats": [
+                 {"start": 0, "end": 6, "action": "slow push-in toward desk"},
+             ]})
+    lint = asr.shot_dict_for_lint(s, LOCKS, {}, profile="muse-i2v-action")
+    assert "stays still" not in lint["action"] and "wind" not in lint["audio"]
+    assert "camera_action_conflict" in {i["code"] for i in asr.lint_shot_prompt(lint)}
+
+
+def test_muse_unit_hash_binds_structured_options_and_first_frame_bytes(tmp_path, monkeypatch):
+    udir = tmp_path / "unit"
+    asr.unitctl.pin_unit(udir, unit_id="test-muse", mode="exclusive", family="muse")
+    frame = tmp_path / "start.png"
+    out = tmp_path / "out"
+    manifest = out / "dispatch.json"
+
+    def compile_row(content, **beat):
+        frame.write_bytes(content)
+        opts = {"requested_seconds": 6, "audio": "mute", "beats": [
+            dict(start=0, end=6, action="a leaf falls", **beat),
+        ]}
+        p = table(tmp_path, [shot(muse=opts, frame_image=frame.name)])
+        monkeypatch.setattr(sys, "argv", ["x", str(p), "--out", str(out), "--unit", str(udir),
+                                          "--manifest-json", str(manifest)])
+        asr.main()
+        return json.loads(manifest.read_text())[0]
+
+    first = compile_row(b"a")
+    assert first == compile_row(b"a")
+    altered = compile_row(b"a", sound="none")
+    assert first["prompt"] == altered["prompt"]
+    assert first["request_hash"] != altered["request_hash"]
+    assert first["request_hash"] != compile_row(b"b")["request_hash"]
+
+
 def test_grok_r2v_rejects_slow_and_cli_lint_blocks_conflicts(tmp_path):
     s_slow = shot(
         id="G01",

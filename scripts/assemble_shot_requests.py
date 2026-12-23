@@ -137,6 +137,67 @@ def format_style(style_entry, *, for_video: bool = False) -> str:
     return "; ".join(parts)
 
 
+def _muse_options(shot, profile):
+    """Validate explicit generation requests separately from editorial seconds."""
+    if "muse" not in shot:
+        return None
+    label = f"{shot.get('id', '?')} muse"
+    opts = shot["muse"]
+    if not profile.startswith("muse-"):
+        raise ValueError(f"{label} 只能用于 Muse profile")
+    if not isinstance(opts, dict) or set(opts) - {"requested_seconds", "audio", "beats"}:
+        raise ValueError(f"{label} 须为仅含 requested_seconds、audio、可选 beats 的对象")
+    duration = opts.get("requested_seconds")
+    if type(duration) is not int or not 4 <= duration <= 30:
+        raise ValueError(f"{label}.requested_seconds 须为 4–30 的整数")
+    edit = shot.get("seconds")
+    if edit is not None and (type(edit) not in (int, float) or not 0 < edit <= duration):
+        raise ValueError(f"{label} 剪辑 seconds 须为正数且不超过 requested_seconds")
+    for key in ("duration", "duration_s", "generation_seconds"):
+        if shot.get(key) is not None and shot[key] != duration:
+            raise ValueError(f"{label} 的 {key} 与 requested_seconds 冲突")
+    if opts.get("audio") not in ("ambient", "mute"):
+        raise ValueError(f"{label}.audio 须为 ambient 或 mute")
+    if str(shot.get("dialogue") or "").strip():
+        raise ValueError(f"{label} 不支持原生 dialogue")
+    if shot.get("aspect") is not None and shot["aspect"] not in ("16:9", "9:16"):
+        raise ValueError(f"{label} 的 aspect 须为 16:9 或 9:16")
+    if profile == "muse-t2v" and shot.get("frame_image"):
+        raise ValueError(f"{label}-t2v 不接受首帧 frame_image，请使用 I2V")
+    if "beats" not in opts:
+        action = shot.get("action")
+        if isinstance(action, str):
+            action = [action] if action.strip() else []
+        if action and (not isinstance(action, list) or any(not isinstance(s, str) or not s.strip() for s in action)):
+            raise ValueError(f"{label} 的 action 须为非空文本或文本数组")
+        if not action and profile in ("muse-i2v-action", "muse-t2v"):
+            raise ValueError(f"{label} 须提供 action 或 beats")
+        return opts
+    beats = opts["beats"]
+    if not isinstance(beats, list) or not beats:
+        raise ValueError(f"{label}.beats 须为非空数组")
+    cursor = 0
+    for i, beat in enumerate(beats):
+        loc = f"{label}.beats[{i}]"
+        if not isinstance(beat, dict) or set(beat) - {"start", "end", "action", "sound"}:
+            raise ValueError(f"{loc} 须为仅含 start、end、action、可选 sound 的对象")
+        start, end = beat.get("start"), beat.get("end")
+        if (type(start) not in (int, float) or type(end) not in (int, float)
+                or start != cursor or not start < end <= duration):
+            raise ValueError(f"{loc} 时间段须从 {cursor}s 连续递增且不超过 {duration}s")
+        if not isinstance(beat.get("action"), str) or not beat["action"].strip():
+            raise ValueError(f"{loc}.action 须为非空文本")
+        sound = beat.get("sound", "")
+        if not isinstance(sound, str):
+            raise ValueError(f"{loc}.sound 须为文本")
+        if opts["audio"] == "mute" and sound.strip().lower() not in ("", "none"):
+            raise ValueError(f"{loc}.sound 与 mute 冲突")
+        cursor = end
+    if cursor != duration:
+        raise ValueError(f"{label}.beats 须完整覆盖 0–{duration}s")
+    return opts
+
+
 def load(path, profile="legacy"):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     locks, segments, shots = data["locks"], data.get("segments", {}), data["shots"]
@@ -144,7 +205,18 @@ def load(path, profile="legacy"):
     default_prof = normalize_profile(profile)
     for shot in shots:
         eff_prof = resolve_profile(shot, default_prof)
-        if eff_prof == "legacy":
+        muse = _muse_options(shot, eff_prof)
+        if muse:
+            req_fields = ("id", "segment", "camera", "ambient")
+            if shot.get("frame_image") is not None:
+                frame = shot["frame_image"]
+                if not isinstance(frame, str) or not frame.strip():
+                    raise ValueError(f"{shot.get('id', '?')} frame_image 须为首帧文件路径")
+                frame_path = (Path(path).resolve().parent / frame).resolve()
+                if not frame_path.is_file():
+                    raise ValueError(f"{shot.get('id', '?')} frame_image 首帧文件不存在：{frame_path}")
+                shot["frame_image"] = str(frame_path)
+        elif eff_prof == "legacy":
             req_fields = SHOT_FIELDS
         elif eff_prof == "keyframe":
             req_fields = ("id", "segment", "first_frame")
@@ -154,7 +226,7 @@ def load(path, profile="legacy"):
         if eff_prof == "legacy":
             if locks.get("native_music") and not shot.get("music_dynamic"):
                 missing.append("music_dynamic")
-        elif eff_prof not in ("muse-i2v-still", "muse-i2v-continuous", "flow-i2v", "openweights-i2v", "openweights-h3", "keyframe") and not shot.get("action"):
+        elif not muse and eff_prof not in ("muse-i2v-still", "muse-i2v-continuous", "flow-i2v", "openweights-i2v", "openweights-h3", "keyframe") and not shot.get("action"):
             missing.append("action")
         if missing:
             raise ValueError(f"{shot.get('id', '?')} 缺字段：{', '.join(missing)}")
@@ -232,7 +304,37 @@ def _short_char_anchors(shot, locks):
     return "; ".join(items)
 
 
+def _muse_timeline(shot, profile):
+    opts = shot["muse"]
+    duration = opts["requested_seconds"]
+    if opts.get("beats"):
+        cues = "; ".join(f"{b['start']}-{b['end']}s {b['action'].strip().rstrip('.')}" for b in opts["beats"])
+        return f"Timeline (requested {duration}s): {cues}."
+    if profile == "muse-i2v-still":
+        action = "all figures hold exact start poses with subtle breathing only, mouths closed"
+    else:
+        steps = shot.get("action") or []
+        steps = [steps] if isinstance(steps, str) else steps
+        cues = [s.strip().rstrip(".") for s in steps if s.strip()]
+        end = (shot.get("end_state") or "").strip().rstrip(".")
+        if end and (not cues or cues[-1] != end):
+            cues.append(end)
+        action = "; ".join(cues) or "keep the scene and subjects consistent throughout"
+    return f"Timeline: 0-{duration}s {action}."
+
+
 def _audio_line(shot):
+    if "muse" in shot:
+        opts = shot["muse"]
+        if opts["audio"] == "mute":
+            return "Audio: mute throughout, no sound."
+        cues = [(shot.get(k) or "").strip().rstrip(".") for k in ("ambience", "foley")]
+        for b in opts.get("beats", []):
+            sound = b.get("sound", "").strip().rstrip(".")
+            if sound.lower() not in ("", "none"):
+                cues.append(f"{b['start']}-{b['end']}s {sound}")
+        detail = "; ".join(s for s in cues if s.lower() not in ("", "none"))
+        return "Audio: natural scene sound only" + (f", {detail}" if detail else "") + "; no music, no speech, no human vocalizations."
     amb = (shot.get("ambience") or "quiet room tone").strip().rstrip(".")
     foley = (shot.get("foley") or "none").strip().rstrip(".")
     snd = f"{amb}; {foley}" if foley and foley.lower() != "none" else amb
@@ -347,6 +449,7 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
     """Compile an IR shot into a model-ready prompt according to `profile`."""
     if profile == "i2v-continuous":
         profile = "muse-i2v-continuous"
+    muse = _muse_options(shot, profile)
     if profile == "legacy":
         return request(shot, locks, segments, style=style)
     if profile not in PROFILES:
@@ -400,7 +503,9 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
             "Ref Lock: " + "; ".join(lock_parts) + ".",
             f"Camera: {sentence(shot['camera'])}",
         ]
-        if profile == "muse-i2v-still":
+        if muse:
+            lines.append(_muse_timeline(shot, profile))
+        elif profile == "muse-i2v-still":
             lines.append("Timeline: 0-10s all figures hold exact start poses with subtle breathing only, mouths closed.")
         elif profile == "muse-i2v-continuous":
             if shot.get("action"):
@@ -417,13 +522,17 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
         return "\n".join(lines)
 
     if profile == "muse-t2v":
-        main, tail = _format_action_windows(shot)
+        if muse:
+            timeline = _muse_timeline(shot, profile)
+        else:
+            main, tail = _format_action_windows(shot)
+            timeline = f"Timeline: 0-4s {main}; 4-10s {tail}."
         style_txt = format_style(locks["style"][style], for_video=True)
         lines = [
             f"Shot & Style: {sentence(style_txt)} {sentence(locks['worlds'][world])}",
             f"Scene: {sentence(shot.get('first_frame') or '')}" + (f" {char_anchors}." if char_anchors else ""),
             f"Camera: {sentence(shot['camera'])}",
-            f"Timeline: 0-4s {main}; 4-10s {tail}.",
+            timeline,
             f"Ambient: {sentence(shot['ambient'])}",
             _guard_line(shot),
             _audio_line(shot),
@@ -659,7 +768,6 @@ def _lint_mode_for(profile):
 
 def shot_dict_for_lint(shot, locks, segments, style="default", profile="legacy"):
     world, _ = resolve(shot, segments)
-    main, tail = _format_action_windows(shot)
     compiled = compile_request(shot, locks, segments, style=style, profile=profile)
     start_txt = shot.get("first_frame") or ""
     if profile in ("legacy", "muse-t2v", "flow-t2v", "keyframe"):
@@ -688,13 +796,18 @@ def shot_dict_for_lint(shot, locks, segments, style="default", profile="legacy")
         }
     is_flow = profile in ("flow-i2v", "flow-r2v", "flow-t2v")
     has_dialogue = bool((shot.get("dialogue") or "").strip())
+    if "muse" in shot:
+        action = _muse_timeline(shot, profile)
+    else:
+        main, tail = _format_action_windows(shot)
+        action = f"{main} {tail}".strip() if profile != "muse-i2v-still" else "hold exact start pose, mouths closed"
     out = {
         "id": shot["id"],
         "raw_prompt": compiled,
         "start": start_txt,
         "light": shot.get("light") or (locks["worlds"][world] if profile in ("muse-t2v", "flow-t2v") else ""),
         "camera": shot["camera"],
-        "action": f"{main} {tail}".strip() if profile != "muse-i2v-still" else "hold exact start pose, mouths closed",
+        "action": action,
         "ambient": shot["ambient"],
         "guard": shot.get("guard") or "",
         "audio": _flow_audio_line(shot) if is_flow else (_audio_line(shot) if profile != "grok-r2v" else (shot.get("ambience") or "")),
@@ -813,7 +926,7 @@ def main():
     refs = locks.get("refs", {})
     compiled_by_id: dict[str, str] = {}
     for key, group in batches.items():
-        used = list(dict.fromkeys(r for s in group for r in s.get("refs", [])))
+        used = list(dict.fromkeys(r for s in group if "muse" not in s for r in s.get("refs", [])))
         head = ""
         if used:
             head = "REFERENCES (attach in this order):\n" + "\n".join(
@@ -825,7 +938,14 @@ def main():
             compiled_by_id[s["id"]] = compiled
             prof_tag = f" [profile: {eff_prof}]" if eff_prof != default_norm else ""
             ref_tag = f" refs: {', '.join(s['refs'])}" if s.get("refs") else ""
-            blocks.append(f"===== {s['id']} ({s.get('seconds', '?')}s){ref_tag}{prof_tag} =====\n{compiled}")
+            timing = f"{s.get('seconds', '?')}s"
+            if "muse" in s:
+                edit = f"edit {timing}, " if s.get("seconds") is not None else ""
+                timing = f"{edit}request {s['muse']['requested_seconds']}s"
+                ref_tag = f" first frame: {Path(s['frame_image']).name}" if s.get("frame_image") else ""
+                if s.get("refs"):
+                    ref_tag += f" appearance guides only: {', '.join(s['refs'])}"
+            blocks.append(f"===== {s['id']} ({timing}){ref_tag}{prof_tag} =====\n{compiled}")
         body = head + "\n\n".join(blocks)
         name = f"{key}-{args.style}.txt" if args.style != "default" else f"{key}.txt"
         (out / name).write_text(body + "\n", encoding="utf-8")
@@ -850,6 +970,11 @@ def main():
             }
             if s.get("frame_image"):
                 row["frame_image"] = str(s["frame_image"])
+            if "muse" in s:
+                row["muse"] = s["muse"]
+                row["ref_roles"] = [f"{r} (appearance guide only)" for r in row["refs"]]
+                if s.get("aspect"):
+                    row["aspect"] = s["aspect"]
             ef = s.get("end_frame") or s.get("last_frame")
             if ef:
                 row["end_frame"] = str(ef)
@@ -871,7 +996,7 @@ def main():
                             ref_hashes[rname] = unitctl.sha256_file(cand)
                         else:
                             ref_hashes[rname] = str(rfile)
-                req_blob = json.dumps({
+                payload = {
                     "unit_id": unit["unit_id"],
                     "shot_id": s["id"],
                     "aspect": aspect_str,
@@ -882,7 +1007,12 @@ def main():
                     "prompt": row["prompt"],
                     "refs": row["refs"],
                     "ref_hashes": ref_hashes,
-                }, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                }
+                if "muse" in row:
+                    payload["muse"] = row["muse"]
+                    if row.get("frame_image"):
+                        payload["frame_sha256"] = unitctl.sha256_file(Path(row["frame_image"]))
+                req_blob = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
                 row.update({
                     "schema": "sansheng-video/video-request/v1",
                     "unit_id": unit["unit_id"],

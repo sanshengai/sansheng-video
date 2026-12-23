@@ -25,7 +25,7 @@ metadata:
 | 履约方式 | 适用画面（镜头级路由或单线专片） | 主手册 | 按需专项 |
 |---|---|---|---|
 | **网络实证与档案寻源** | 时事新闻、科技发布会、历史纪录片/新闻片、**真实历史老照片**、评论性极短影视引用（不搜通用图片库与自然风光） | [sourcing.md](references/sourcing.md)、[rights-and-credits.md](references/rights-and-credits.md) | `source_triage.py`、`source_fulfill.py`、`segment_locator.py`、`conform.py` |
-| **路线 A · AI 生成视频** | 自然风光与氛围空镜、逐镜短片、动漫短剧、绘本/历史动画、参考片复刻与换品换人（Flow / Muse / 开源云 GPU / Grok / Seedance / 可灵等） | [ai-video.md](references/ai-video.md)、[ai-adapters.md](references/ai-adapters.md) | 12 种转场见 [transitions.md](references/transitions.md)；复刻换品见 [remake-swap.md](references/remake-swap.md)；连续组同源锁与多窗租约见 [production-ops.md](references/production-ops.md) |
+| **路线 A · AI 生成视频** | 自然风光与氛围空镜、逐镜短片、动漫短剧、绘本/历史动画、参考片复刻与换品换人（Flow / Muse / 开源云 GPU / Grok / Seedance / 可灵等） | [ai-video.md](references/ai-video.md)、[ai-adapters.md](references/ai-adapters.md)、[Muse 分镜与验片](references/muse.md) | 12 种转场见 [transitions.md](references/transitions.md)；复刻换品见 [remake-swap.md](references/remake-swap.md)；连续组同源锁与多窗租约见 [production-ops.md](references/production-ops.md) |
 | **路线 B · 代码动画与稀疏叠加** | 公式/数据图表、机制科普图解、产品界面演示，或作为**稀疏 Alpha 透明图层**（来源微标/章节卡/数据条）叠在实拍/AI 底片上 | [code-animation.md](references/code-animation.md) | 段落单舞台科普见 [explainer-motion.md](references/explainer-motion.md)；数理混血双引擎见 [stem-animation.md](references/stem-animation.md)；稀疏叠加用 `render_overlay.py` |
 | **路线 C · 真实媒体剪辑** | 真人口播、录屏演示、实拍 B-roll 剪辑、视觉同化、补音、调色与多画幅改版 | [media-edl.md](references/media-edl.md) | `validate_edl.py --assemble --grammar`、`assemble_edl.py` |
 
