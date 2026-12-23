@@ -2,6 +2,8 @@
 
 ## [未发布]
 
+## [4.5.0] -- 2026-12-23
+
 **改进**
 - **素材取用统一为一套次序（`SKILL.md`、`references/audio-and-media.md`、`references/transitions.md`）**：系列锁定件 → 镜头原声与匹配剪辑 → 素材库 → 在线开源 → 生成，配乐、音效、环境声、转场、品牌件同一张表；补充声音清单字段与回执读法。
 - **自动出片改由 profile 素材库选声音（`scripts/svideo.py`、`setup.py`）**：profile 的 `media_library` 声明 `cue_protocol: 1` 后，`resolve` 把整份声音清单交给该库，新增 `--audio-brief`；没把握时返回 `needs_menu_review` 且不放行外寻或生成，库工具出错即停。未声明协议或显式传 `--audio-catalog` 时行为不变。
