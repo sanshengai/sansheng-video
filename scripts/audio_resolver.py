@@ -532,7 +532,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--catalog", required=True, type=Path)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_res = sub.add_parser("resolve", help="Local-first resolve with 10-20% pragmatic tolerance")
+    p_res = sub.add_parser("resolve", help="Local-first resolve with 10-20%% pragmatic tolerance")
     p_res.add_argument("--kind", choices=("music", "sfx", "ambience"), required=True)
     p_res.add_argument("--class-id", default=None)
     p_res.add_argument("--mood", default=None)

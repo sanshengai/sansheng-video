@@ -205,3 +205,12 @@ def test_audio_resolver_local_first_tolerance_fatigue_and_gap_receipts():
     assert cov["core_sfx"] == 1
     assert cov["complete"] is False
     assert cov["bgm_gaps"]["BGM_TENSION"] == 4
+
+
+@pytest.mark.parametrize("args", [["--help"], ["--catalog", "missing.json", "resolve", "--help"]])
+def test_audio_resolver_cli_help_starts(args):
+    """Unescaped `%` in argparse help aborts the whole CLI on Python 3.14."""
+    import subprocess
+    script = Path(ar.__file__).resolve()
+    res = subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr[-400:]
