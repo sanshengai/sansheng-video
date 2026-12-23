@@ -2,6 +2,8 @@
 
 ## [未发布]
 
+## [4.4.3] -- 2026-12-23
+
 **修复**
 - **修复音频检索命令在 Python 3.14 上无法启动（`scripts/audio_resolver.py`、`tests/test_audio_resolver.py`）**：帮助文本中的百分号未转义，导致 `resolve` 与 `coverage` 一运行就报 `badly formed help string`；现已转义，并补充命令行启动回归测试。`svideo.py resolve` 不受影响，接口与检索结果均无变化。
 
