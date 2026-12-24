@@ -21,8 +21,9 @@ python3 scripts/export_web_delivery.py --check-only web.mp4 --profile documentar
 python3 scripts/export_covers.py cover_master.png --out-dir covers/ --stem ep01-16x9 [--profile-dir <dir>]
 python3 scripts/export_covers.py --check-only covers/
 
-# 3. 完整技术 QA（响度/真峰值、黑帧/冻结帧、切点与三张联系表）
-python3 scripts/qa_delivery.py master.mp4 [--timeline timeline.json] --out qa/ [--profile-dir <dir>]
+# 3. 完整技术 QA（响度/真峰值、黑帧/冻结帧、四象限中心 ROI 流畅度、切点与三张联系表）
+python3 scripts/qa_delivery.py master.mp4 [--timeline timeline.json] --out qa/ [--fail-on-stutter] [--profile-dir <dir>]
+python3 scripts/qa_motion.py master.mp4 [--timeline timeline.json] --fail-on-issues
 ```
 
 ### 封面与首帧约定

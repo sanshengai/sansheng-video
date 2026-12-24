@@ -45,7 +45,7 @@
 
 | 维度 | 标准默认值 | 覆盖 / 校验入口 |
 |---|---|---|
-| **帧率与 GOP** | AI 生成成片 **24fps**（1s GOP `-g 24`）；代码/HyperFrames 成片 **30fps**（1s GOP `-g 30`）；实拍剪辑跟随源片帧率。**防卡顿红线**：`24fps` 实境/AI 素材入 `30fps` 混编时间线或正向微慢放（`setpts > 1.00`）时，严禁裸用 `-vf fps=30` 硬复制相邻帧（会导致 20%–50% 周期性静止重复帧卡顿），须改用原生 `24fps` 时钟或先经光流补帧（如 RIFE）；静态长卷/大图缓摇必用亚像素浮点插值（禁整数像素 `crop(int(x))`） | `ffprobe`；`conform.py --strict-cadence`；`qa_delivery.py`（自动输出 `cadence` 重复帧遥测，支持 `--fail-on-stutter` 硬拦截）；在线流媒体允许 2–3s GOP（见 [delivery-and-qa.md](delivery-and-qa.md)） |
+| **帧率与 GOP** | AI 生成成片 **24fps**（1s GOP `-g 24`）；代码/HyperFrames 成片 **30fps**（1s GOP `-g 30`）；实拍剪辑跟随源片帧率。**防卡顿四红线**：① `24fps` 素材入 `30fps` 时间线或正向慢放（`setpts > 1.00`）严禁裸 `-vf fps=30` 硬复制帧，也严禁在大幅运动/慢放下用 `minterpolate=mi_mode=blend` 线性混叠（会产生欺骗一阶重复帧指标的双影顿挫），须用原生 `24fps` 时钟或光流补帧（如 RIFE，对内嵌重帧源片先做保时间戳去重）；② 严禁用 `tpad=stop_mode=clone` 或过短 `<video>` 尾帧定格凑时长；③ 静图缓推必走 CSS 浮点 `transform: scale()` 或浮点仿射亚像素插值（禁 FFmpeg `zoompan` 与整数 `crop(int(x))`） | `ffprobe`；`conform.py --strict-cadence`；`qa_motion.py --fail-on-issues` / `qa_delivery.py --fail-on-stutter` / `svideo.py verify --check-motion`（中心 ROI 四象限硬拦截）；在线流媒体允许 2–3s GOP（见 [delivery-and-qa.md](delivery-and-qa.md)） |
 | **响度与真峰值** | 平台目标：通用/视频号 **−16 LUFS**，抖音/小红书 **−14 LUFS**；验收容差 **±1.0 LU**；门禁真峰值 **≤ −1.0 dBTP**（内部编码目标 **−1.5 dBTP**） | `profile.json → delivery.loudness`；`normalize_loudness.py` / `qa_delivery.py` |
 | **声音层级** | **人声领衔**：有旁白或对白时，配乐闪避居人声之下（通常低 16–22 dB）；**无人声段落按场景决定**：自然环境写实镜配乐居环境声之下或持平，情绪蒙太奇/片头片尾可由配乐领衔 | 最终靠真实试听核对相对电平与空间连续性 |
 | **竖屏安全区（1080×1920）** | 主体与信息排版区 **`x 120–940`**（左留 120px，右留 140px 避开平台交互栏）、**`y 250–1500`**；字幕底边硬上限 **`y ≤ 1600`** | `check_readability.py --strict-alignment`（各平台 UI 会变，不作官方安全区承诺） |

@@ -2,6 +2,15 @@
 
 ## [未发布]
 
+补齐中心 ROI 四象限画面流畅度硬门禁与路线 B 长片局部帧窗口无损重渲工法，在剥离字幕条干扰的前提下一次拦住硬复制跳帧、`mi_mode=blend` 双影顿挫、`<3s` 尾段定格与 `zoompan` 整数像素阶梯抖动；全部现有 CLI 与测试接口完全向后兼容。
+
+**新增**
+- **中心 ROI 四象限画面流畅度检测器（`scripts/qa_motion.py`、`scripts/svideo.py verify --check-motion`、`tests/test_qa_motion.py`）**：自动剥离顶栏与底部动态字幕条，支持无时间线全片重叠滑窗及 `production_plan.json` / `EDL JSON v2` / `timeline.json` 三种时间线逐镜检测，精准识别四类运动缺陷 -- ① `HARD_DUP_STUTTER`（24->30fps 硬复制或内嵌重复帧跳帧）、② `BLEND_GHOST_JUDDER`（利用二阶运动导数比 `||d2F|| / ||d1F||` 检出欺骗一阶重复帧指标的 `minterpolate=mi_mode=blend` 线性混叠重影）、③ `TAIL_OR_MID_FREEZE`（`>=0.4s` 素材提前播完或 `tpad` 造成的短尾/中段克隆定格，填补传统 `3.0s` 冻结阈值盲区）、④ `ZOOMPAN_STAIRCASE_JITTER`（按相对台阶速度 `min(dup_thresh, 0.40 * mean_mad)` 拦截 FFmpeg `zoompan` 整数像素阶梯抽搐，同时对 `>12s` 的 `720p` 超慢浮点亚像素缓推与有意静止的信息卡保持零误报）。
+
+**改进**
+- **交付质检全片流畅度联动（`scripts/qa_delivery.py`、`references/standards.md`、`references/delivery-and-qa.md`）**：`measure_cadence_stutter()` 与 `--fail-on-stutter` 由原先仅抽样 4x2s 全幅片段升级为复用 `qa_motion` 全时长中心 ROI 四象限引擎（传入 `--timeline` 时自动按镜头边界跳过转场叠化区与纯静图解卡），保留原有 JSON 字段并在 `summary.json` / `summary.md` 新增 `issues` 与 `issue_codes` 明细。
+- **长片局部帧窗口无损修订与静图浮点缓推规范（`references/code-animation.md`）**：沉淀 HyperFrames + GSAP 局部窗口 `[f_a, f_b)` 手术重渲三项确定性工法 -- 用代理对象 `__winTl.seek(lt) -> __origTl.seek(t_a + lt, false)` 替代有负数相对尾端歧义的 `tl.add(orig, -t_a)`、将窗外 `<video>` 替换为同 ID 隐藏 `<div>` 避免 `waitForVideosReady()` 死锁、采用纯视频保帧拼接后再 `-c:v copy -c:a copy` 无损复刻原母版音轨（长片局部改镜可省约 85% 渲染帧）；明确静图缓推走浏览器 CSS 浮点矩阵亚像素推进，禁用 FFmpeg `zoompan`。
+
 ## [4.6.0] -- 2026-12-23
 
 **新增**

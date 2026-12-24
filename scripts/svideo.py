@@ -248,6 +248,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--ledger", type=Path, default=None)
     p_ver.add_argument("--video", type=Path, default=None, help="Verify final rendered MP4 decode, dimensions, and audio presence")
     p_ver.add_argument("--plan", type=Path, default=None, help="Optional production_plan.json to check sound_mode against --video")
+    p_ver.add_argument("--check-motion", action="store_true", help="Run four-quadrant center-ROI motion smoothness gate on --video")
     p_ver.add_argument("--region", choices=("cn", "global"), default="cn")
     p_ver.add_argument("--unit-dir", type=Path, default=None)
     p_ver.add_argument("--dispatch-manifest", type=Path, default=None)
@@ -515,6 +516,12 @@ def main(argv: list[str] | None = None) -> int:
                 report["checks"]["video"] = {"ok": len(v_errors) == 0, "probe": vinfo, "errors": v_errors}
                 if v_errors:
                     report["ok"] = False
+                if args.check_motion:
+                    import qa_motion
+                    m_res = qa_motion.audit_video_motion(args.video, timeline=plan_data or edl_data)
+                    report["checks"]["motion"] = m_res
+                    if not m_res["ok"]:
+                        report["ok"] = False
         if not report["checks"]:
             report = {"ok": False, "error": "Provide at least one of --edl, --ledger, --unit-dir, or --video"}
         print(json.dumps(report, ensure_ascii=False, indent=2))

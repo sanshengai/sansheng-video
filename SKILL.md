@@ -18,7 +18,7 @@ metadata:
    - 生成累计零漂移计划 + 离线初筛报价（`0` 网络请求）：`python3 scripts/svideo.py plan work/plan.json --out work/triaged.json --quote-only`
    - 簇化寻源 + 音频批量解析（未附 `--verdicts` 时进入 `PENDING_VISUAL_REVIEW` 并产出单张拼图 `sourcing_montage.png` 供多模态验片；支持 `--verdicts` 正式晋升 `ADMITTED`）：`python3 scripts/svideo.py resolve --plan work/triaged.json --work-dir work/ [--verdicts work/verdicts.json] --resolve-audio`
    - 物理批量同化 + 权利总账 + EDL v2 编译 + 叠加/多轨混音直出成片：`python3 scripts/svideo.py build work/fulfilled_plan.json --conform --assemble --apply-overlays --narration work/narration.wav --out-edl work/edl.json --out-mp4 work/final.mp4`
-   - 跨文件绑定终态核验（EDL ↔ 账本 ↔ 磁盘真哈希 ↔ 成片解码/音轨）：`python3 scripts/svideo.py verify --edl work/edl.json --grammar --ledger work/source-ledger.json --video work/final.mp4 --plan work/fulfilled_plan.json`
+   - 跨文件绑定终态核验（EDL ↔ 账本 ↔ 磁盘真哈希 ↔ 成片解码/音轨/四象限流畅度）：`python3 scripts/svideo.py verify --edl work/edl.json --grammar --ledger work/source-ledger.json --video work/final.mp4 --plan work/fulfilled_plan.json --check-motion`
    - 详细寻源与视觉验片契约见 [sourcing.md](references/sourcing.md)；中性五级版权与物理核验见 [rights-and-credits.md](references/rights-and-credits.md)。
 3. **四大专业履约执行器（按实际出现的镜头类型按需读取）**：
 
@@ -53,7 +53,7 @@ metadata:
 
 | 终态检查 | 适用范围 | 确定性证据 / 工具 |
 |---|---|---|
-| 完整解码，画幅、CFR 帧率、BT.709 色阶、时长、音轨与制作单一致 | 全部 | `ffprobe` / `conform.py` / `check_merge_compat.py` |
+| 完整解码，画幅、CFR 帧率、BT.709 色阶、时长、音轨与制作单一致，无硬复制跳帧、混合重影、短尾定格或整数推近阶梯 | 全部 | `ffprobe` / `conform.py` / `qa_motion.py --fail-on-issues` / `svideo.py verify --check-motion` |
 | 响度在平台目标 ±1 LU 内，真峰值 ≤ −1.0 dBTP，缺轨即失败 | 计划有声 | `qa_delivery.py` |
 | 允许无音轨，核对意外声音；意图未明先核制作单，不自动补音 | 计划无声或待核 | 轨道与制作单 |
 | 首帧完整构图；发布成片一次产出在线播放版与横竖 WebP 封面 | 全部（发布片） | `export_web_delivery.py --check-only`、`export_covers.py --check-only` |

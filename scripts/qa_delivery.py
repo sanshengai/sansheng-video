@@ -208,19 +208,25 @@ def measure_cadence_stutter(
     duration_s: float | None = None,
     max_dup_ratio: float = 0.08,
     dup_pixel_threshold: float = 0.08,
+    timeline_raw: dict | None = None,
 ) -> dict:
-    """Detect periodic duplicate-frame stutter inside moving video segments (e.g. 24fps -> naive fps=30).
-    Distinguishes intentional static holds/title slides (moving_ratio < 0.30 -> NOT flagged) from
-    mixed-motion cadence judder (moving_ratio >= 0.30 AND dup_ratio > max_dup_ratio -> stutter_detected).
+    """Detect four-quadrant motion smoothness defects across full video or timeline shots via qa_motion:
+      - HARD_DUP_STUTTER (periodic duplicate frames in moving windows, e.g. 24->30 bare fps=30)
+      - BLEND_GHOST_JUDDER (linear cross-fade ghosting from `minterpolate=mi_mode=blend`)
+      - TAIL_OR_MID_FREEZE (>=0.4s digital clone freeze inside or at the end of a moving shot)
+      - ZOOMPAN_STAIRCASE_JITTER (integer-pixel staircase shaking on still-image zooms)
     """
     p = Path(video)
     if not p.is_file() or p.stat().st_size == 0:
         return {"checked": False, "stutter_detected": True, "max_moving_dup_ratio": 1.0,
+                "issues": [{"shot_id": "*", "code": "MISSING_OR_EMPTY_VIDEO", "detail": str(p)}],
+                "issue_codes": ["MISSING_OR_EMPTY_VIDEO"],
                 "windows": [], "reason": f"MISSING_OR_EMPTY_VIDEO: {p}"}
     try:
-        import numpy as np
+        import numpy as np  # noqa: F401
     except ImportError:
         return {"checked": False, "stutter_detected": False, "max_moving_dup_ratio": 0.0,
+                "issues": [], "issue_codes": [],
                 "windows": [], "reason": "numpy unavailable; cadence check skipped"}
 
     if duration_s is None or duration_s <= 0:
@@ -232,67 +238,73 @@ def measure_cadence_stutter(
             duration_s = float(pr.stdout.strip())
         except ValueError:
             return {"checked": False, "stutter_detected": True, "max_moving_dup_ratio": 1.0,
+                    "issues": [{"shot_id": "*", "code": "FFPROBE_DURATION_FAILED", "detail": str(p)}],
+                    "issue_codes": ["FFPROBE_DURATION_FAILED"],
                     "windows": [], "reason": "FFPROBE_DURATION_FAILED"}
 
     if duration_s < 0.4:
         return {"checked": False, "stutter_detected": False, "max_moving_dup_ratio": 0.0,
+                "issues": [], "issue_codes": [],
                 "windows": [], "reason": f"clip shorter than 0.4s ({duration_s:.2f}s)"}
 
-    if duration_s <= 3.0:
-        starts = [0.0]
-        span = min(duration_s, 2.0)
-    else:
-        span = 2.0
-        starts = sorted({round(max(0.0, min(duration_s - span, duration_s * frac)), 2)
-                         for frac in (0.15, 0.40, 0.65, 0.85)})
+    if str(ROOT / "scripts") not in sys.path:
+        sys.path.insert(0, str(ROOT / "scripts"))
+    import qa_motion
+
+    res = qa_motion.audit_video_motion(
+        p,
+        timeline=timeline_raw,
+        max_dup_ratio=max_dup_ratio,
+        dup_thresh=max(0.08, dup_pixel_threshold),
+    )
+    if not res.get("checked") and not res.get("ok"):
+        return {
+            "checked": False,
+            "stutter_detected": True,
+            "max_moving_dup_ratio": 1.0,
+            "issues": res.get("issues", []),
+            "issue_codes": [i["code"] for i in res.get("issues", [])],
+            "windows": [],
+            "reason": "; ".join(f"{i['code']}: {i['detail']}" for i in res.get("issues", [])) or "DECODE_FAILED",
+        }
 
     windows = []
     worst_moving_dup = 0.0
-    stutter_windows = []
-    for ss in starts:
-        proc = subprocess.run(
-            ["ffmpeg", "-v", "error", "-ss", f"{ss:.3f}", "-i", str(p),
-             "-t", f"{span:.3f}", "-vf", "scale=320:180",
-             "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
-            capture_output=True,
-        )
-        raw = proc.stdout or b""
-        n_frames = len(raw) // (320 * 180)
-        if n_frames < 6:
-            continue
-        frames = np.frombuffer(raw[: n_frames * 320 * 180], dtype=np.uint8).reshape(n_frames, 180, 320).astype(np.float32)
-        diffs = [float(np.mean(np.abs(frames[i] - frames[i - 1]))) for i in range(1, n_frames)]
-        dups = sum(1 for d in diffs if d < dup_pixel_threshold)
-        dup_ratio = dups / float(len(diffs))
-        moving_ratio = 1.0 - dup_ratio
-        is_moving_window = moving_ratio >= 0.30
-        is_stutter = is_moving_window and (dup_ratio > max_dup_ratio)
-        if is_moving_window:
-            worst_moving_dup = max(worst_moving_dup, dup_ratio)
-        rec = {
-            "start_s": ss,
-            "span_s": round(span, 2),
-            "frames": n_frames,
-            "dup_frames": dups,
-            "dup_ratio": round(dup_ratio, 4),
-            "moving_window": is_moving_window,
-            "stutter": is_stutter,
-        }
-        windows.append(rec)
-        if is_stutter:
-            stutter_windows.append(rec)
+    stutter_windows = 0
+    for sh in res.get("shots", []):
+        is_moving = float(sh.get("p90", 0.0)) > 0.35
+        dup_r = float(sh.get("interleaved_dup_ratio", 0.0))
+        if is_moving:
+            worst_moving_dup = max(worst_moving_dup, dup_r)
+        sh_issues = sh.get("issues") or []
+        if sh_issues:
+            stutter_windows += 1
+        windows.append({
+            "shot_id": sh.get("shot_id"),
+            "start_s": sh.get("t0", 0.0),
+            "span_s": round(max(0.0, float(sh.get("t1", 0.0)) - float(sh.get("t0", 0.0))), 2),
+            "frames": sh.get("frames", 0),
+            "dup_ratio": round(dup_r, 4),
+            "moving_window": is_moving,
+            "stutter": len(sh_issues) > 0,
+            "issues": sh_issues,
+        })
 
+    issues = res.get("issues") or []
+    codes = sorted({i["code"] for i in issues})
     return {
         "checked": len(windows) > 0,
-        "stutter_detected": len(stutter_windows) > 0,
+        "stutter_detected": len(issues) > 0,
         "max_dup_ratio_limit": max_dup_ratio,
         "max_moving_dup_ratio": round(worst_moving_dup, 4),
-        "stutter_windows": len(stutter_windows),
+        "stutter_windows": stutter_windows,
+        "issues": issues,
+        "issue_codes": codes,
         "windows": windows,
         "reason": (
-            f"CADENCE_STUTTER_DETECTED: {len(stutter_windows)} moving window(s) exceed "
-            f"{max_dup_ratio*100:.1f}% duplicate frames (max={worst_moving_dup*100:.1f}%)"
-            if stutter_windows else ""
+            f"MOTION_DEFECT_DETECTED ({','.join(codes)}): "
+            + "; ".join(f"{i['shot_id']}:{i['code']}({i['detail']})" for i in issues[:4])
+            if issues else ""
         ),
     }
 
@@ -342,13 +354,17 @@ def build_summary_md(s):
             L.append(f"- 结论：不通过（{errs or 'unit check failed'}）")
     if s.get("cadence") is not None:
         cd = s["cadence"]
-        L += ["", "## 流畅度与重复帧遥测", ""]
+        L += ["", "## 流畅度与运动异常遥测", ""]
         if not cd.get("checked"):
             L.append(f"- 状态：未检测（{cd.get('reason') or 'skipped'}）")
         elif cd.get("stutter_detected"):
-            L.append(f"- 结论：**检出周期性重复帧卡顿**（最大运动窗重复帧占比 {cd.get('max_moving_dup_ratio', 0)*100:.1f}% > {cd.get('max_dup_ratio_limit', 0.08)*100:.1f}%；疑似 24→30fps 硬复制或过度慢放）")
+            codes = ", ".join(cd.get("issue_codes") or ["HARD_DUP_STUTTER"])
+            L.append(
+                f"- 结论：**检出运动卡顿或异常**（类型 `{codes}`；最大运动窗交错重复帧占比 "
+                f"{cd.get('max_moving_dup_ratio', 0)*100:.1f}%；详情：{cd.get('reason')}）"
+            )
         else:
-            L.append(f"- 结论：流畅（最大运动窗重复帧占比 {cd.get('max_moving_dup_ratio', 0)*100:.1f}%）")
+            L.append(f"- 结论：流畅（全片中心 ROI 无硬复制、无混合重影、无短定格、无推近阶梯；最大交错重复帧占比 {cd.get('max_moving_dup_ratio', 0)*100:.1f}%）")
     L += ["", f"原始报告：{s['report_md']}、{s['report_json']}", ""]
     return "\n".join(L)
 
@@ -378,9 +394,11 @@ def main(argv=None):
     targets = resolve_targets(prof["configuration"] if prof else None, args.platform)
 
     plan = None
+    timeline_raw = None
     if args.timeline:
         try:
-            plan = read_plan(json.loads(Path(args.timeline).read_text()))
+            timeline_raw = json.loads(Path(args.timeline).read_text())
+            plan = read_plan(timeline_raw)
         except (OSError, ValueError) as exc:
             print(f"时间线读取失败：{exc}", file=sys.stderr)
             return 2
@@ -442,7 +460,7 @@ def main(argv=None):
             unit_check = {"ok": False, "checked_clips": 0, "errors": [{"code": "unit_load_failed", "message": str(exc)}], "warnings": []}
 
     dur_s = float(report["info"].get("duration") or 0.0) or None
-    cadence = measure_cadence_stutter(video, duration_s=dur_s, max_dup_ratio=args.max_dup_ratio)
+    cadence = measure_cadence_stutter(video, duration_s=dur_s, max_dup_ratio=args.max_dup_ratio, timeline_raw=timeline_raw)
     cadence_ok = (not args.fail_on_stutter) or (not cadence.get("stutter_detected"))
 
     unit_ok = True if unit_check is None else bool(unit_check.get("ok"))
