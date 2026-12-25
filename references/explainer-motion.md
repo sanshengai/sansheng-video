@@ -32,8 +32,8 @@ python3 scripts/explainer_kit.py emit --out derived/
 # 2. 校验段落舞台计划（双向句覆盖、连线先 draw、未来泄露、占位词、文字对比度、阻断因果）
 python3 scripts/explainer_kit.py lint-plan stage-plan.json --cues words.json
 
-# 3. 多节拍时间采样 DOM/SVG 版式、字幕安全区（y<=0.86H）与死水窗口审计
-node scripts/audit_svg_dom_layout.mjs --html index.html --sample-times auto --explainer-gates
+# 3. 多节拍时间采样 DOM/SVG 版式、字幕安全区（y<=0.86H）与死水窗口审计（含 HTML/KaTeX 文字时加 --check-html-text --forbid-outlined-svg）
+node scripts/audit_svg_dom_layout.mjs --html index.html --sample-times auto --explainer-gates --check-html-text
 ```
 
 - **红线 1（双模 Seek 确定性）**：严禁 `requestAnimationFrame`、`setTimeout`、CSS `@keyframes infinite`、`Math.random` 或外网 CDN；所有连续演算（粒子、坐标轴重标定、解析弹簧相机、12fps 沸腾）统一用 `EX.bindClock()`（JS 属性 `setter` + `lazy: false`），确保在 HyperFrames 与 `tl.seek(t)` 静默审计下均 100% 同步求值；多拍复用元素的后续 `fromTo` 必设 `immediateRender: false`。

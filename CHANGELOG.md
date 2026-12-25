@@ -2,6 +2,12 @@
 
 ## [未发布]
 
+补齐路线 B 浏览器几何预检对 HTML/KaTeX 公式层叠与转曲轮廓 SVG 的检测盲区，在渲染出片前左移拦住 DOM 公式互压、舞台越界与不可审计轮廓字；默认 CLI 参数保持 100% 向后兼容。
+
+**新增**
+- **HTML 与 KaTeX 原子块碰撞及舞台越界检测（`scripts/audit_svg_dom_layout.mjs --check-html-text`、`references/stem-animation.md`、`references/explainer-motion.md`）**：将 `.katex` / `[data-text-atomic]` 视为单一可见包围盒（自动跳过隐藏的 `.katex-mathml` 无障碍副本，并将同行内联上下标 `<sub>`/`<sup>` 归并至父文本块防自身误报），在采样时间点逐帧检测舞台内 HTML 文字与公式块的成对重叠、`.stage` 边界裁切及 `--explainer-gates` 下 `86%` 字幕安全区侵入，沿用 `data-ovl-ok` 共享豁免标记。
+- **转曲无 `<text>` SVG 盲区守卫（`scripts/audit_svg_dom_layout.mjs --forbid-outlined-svg`）**：当非图标 `<svg>` 仅含 `<use>` 字形引用或高密轮廓路径而无原生 `<text>` 节点（例如外部排版工具导出的轮廓字 SVG）时显式报 `OUTLINED_TEXT_UNAUDITABLE`，防止文字碰撞检查静默假绿；纯装饰插画可通过 `data-svg-role="illustration"` 显式豁免，并扩充 `--self-test` 覆盖空舞台、紧凑上下标合法放行与两类反例拦截。
+
 ## [4.7.0] -- 2026-12-25
 
 补齐中心 ROI 四象限画面流畅度硬门禁与路线 B 长片局部帧窗口无损重渲工法，在剥离字幕条干扰的前提下一次拦住硬复制跳帧、`mi_mode=blend` 双影顿挫、`<3s` 尾段定格与 `zoompan` 整数像素阶梯抖动；全部现有 CLI 与测试接口完全向后兼容。

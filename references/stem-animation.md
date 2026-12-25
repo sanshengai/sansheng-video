@@ -15,7 +15,8 @@
 
 1. **严禁裸写 Unicode 上下标**：HTML、SVG、字幕与脚本中禁止直接写 `2²⁰²⁷`、`H₂O`、`v₀`、`x³` 等裸 Unicode 上下标（跨平台中文字体缺字回退会导致高低错位或方框），一律改写 LaTeX 并交 KaTeX / TeX 渲染。
 2. **数理符号正斜体规范**：变量斜体（$x, t, v$），数学常量/单位/函数名/化学元素正体（$\mathrm{e}, \mathrm{d}x, \mathrm{sin}, \mathrm{m/s}, \mathrm{H_2O}$）。
-3. **去 PPT 化动效纪律**：画面随推理步骤生长（擦除旧中间量、形变保留同源项、几何辅助线与方程同步高亮），不堆砌整屏静态列表或与口播脱节的装饰旋转。
+3. **HTML/KaTeX 与转曲 SVG 版式预检**：外壳使用 HTML 或离线 KaTeX 排公式时，运行 `node scripts/audit_svg_dom_layout.mjs --html index.html --check-html-text --forbid-outlined-svg` 拦截 HTML 公式块互压、舞台越界与转曲无 `<text>` SVG（如 Typst 导出的轮廓字形无法做 DOM 碰撞检测，纯插画加 `data-svg-role="illustration"` 豁免）。
+4. **去 PPT 化动效纪律**：画面随推理步骤生长（擦除旧中间量、形变保留同源项、几何辅助线与方程同步高亮），不堆砌整屏静态列表或与口播脱节的装饰旋转。
 
 ## 三、确定性工具链（`scripts/stem_hybrid_kit.py`）
 

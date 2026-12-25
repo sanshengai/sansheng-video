@@ -8,11 +8,14 @@
  *   3. SVG `<text>` extending beyond `<svg viewBox>` bounds
  *   4. SVG `<text>` overflowing an enclosing card/pill `<rect>` border
  *   5. Pairwise SVG `<text>` bounding-box overlaps & unmasked `<line>`/`<polygon>`/`<circle>`/`<ellipse>` collisions
+ *   6. Optional `--check-html-text`: HTML / `.katex` text block pairwise collisions & `.stage` clipping
+ *   7. Optional `--forbid-outlined-svg`: flags curve/outline-only SVGs (e.g. Typst `<use>` glyphs with `0` `<text>`) whose text cannot be DOM-audited
  *
  * Usage:
  *   node audit_svg_dom_layout.mjs --html <file-or-dir> [--timeout-ms 15000] [--json]
  *       [--stage-selector .stage] [--max-stage-height 810]
  *       [--header-left-selector ".topbar .hdr-lockup"] [--header-right-selector ".topbar .era-pill"]
+ *       [--sample-times auto|end|t1,t2] [--explainer-gates] [--check-html-text] [--forbid-outlined-svg]
  *   node audit_svg_dom_layout.mjs --self-test
  */
 import fs from "node:fs";
@@ -76,6 +79,8 @@ async function auditOnePage(page, htmlPath, timeoutMs, opts = {}) {
   const headerRightSel = opts.headerRightSelector || ".topbar .era-pill";
   const sampleTimesOpt = opts.sampleTimes || "end";
   const explainerGates = Boolean(opts.explainerGates);
+  const checkHtmlText = Boolean(opts.checkHtmlText);
+  const forbidOutlinedSvg = Boolean(opts.forbidOutlinedSvg);
 
   await page.goto(pathToFileURL(path.resolve(htmlPath)).href, { waitUntil: "load", timeout: timeoutMs });
   // Preload hidden/deferred fonts before seeking so glyph widths never shift mid-timeline
@@ -157,7 +162,7 @@ async function auditOnePage(page, htmlPath, timeoutMs, opts = {}) {
     }, cp.time);
     await page.waitForTimeout(20);
 
-    const frameIssues = await page.evaluate(({ stageSel, maxStageHeight, headerLeftSel, headerRightSel, explainerGates }) => {
+    const frameIssues = await page.evaluate(({ stageSel, maxStageHeight, headerLeftSel, headerRightSel, explainerGates, checkHtmlText, forbidOutlinedSvg }) => {
       const issues = [];
       const stage = document.querySelector(stageSel);
       if (!stage) {
@@ -404,10 +409,195 @@ async function auditOnePage(page, htmlPath, timeoutMs, opts = {}) {
             }
           }
         }
+
+        if (
+          forbidOutlinedSvg &&
+          texts.length === 0 &&
+          svg.getAttribute("data-svg-role") !== "illustration" &&
+          !overlapToken(svg)
+        ) {
+          const useNodes = [...svg.querySelectorAll("use")].filter(visible);
+          const hasGlyphDefs = Boolean(
+            svg.querySelector('defs [id^="glyph"], defs symbol[id^="glyph"], g[class*="typst"], [aria-label]')
+          );
+          const densePaths = [...svg.querySelectorAll("path")].filter(visible).length >= 16;
+          if ((useNodes.length >= 2 && (hasGlyphDefs || useNodes.some((u) => /glyph/i.test(u.getAttribute("href") || u.getAttribute("xlink:href") || "")))) || (hasGlyphDefs && densePaths)) {
+            issues.push(
+              `OUTLINED_TEXT_UNAUDITABLE: SVG#${si} contains outlined glyph shapes (${useNodes.length} <use>, 0 <text>); use native <text>/HTML KaTeX or mark pure artwork with data-svg-role="illustration"`
+            );
+          }
+        }
+      }
+
+      if (checkHtmlText) {
+        const INLINE_TAGS = new Set(["SPAN", "SUB", "SUP", "B", "STRONG", "I", "EM", "CODE", "SMALL", "MARK", "U", "ABBR"]);
+        const isHiddenMathTwin = (el) => {
+          let cur = el;
+          while (cur && cur !== stage && cur.nodeType === 1) {
+            if (cur.classList?.contains("katex-mathml")) return true;
+            const cs = getComputedStyle(cur);
+            if (
+              (cs.clip === "rect(1px, 1px, 1px, 1px)" || cs.clipPath === "inset(50%)") &&
+              parseFloat(cs.width || "0") <= 2 &&
+              parseFloat(cs.height || "0") <= 2
+            ) {
+              return true;
+            }
+            cur = cur.parentElement;
+          }
+          return false;
+        };
+
+        const getCleanVisibleLabel = (root) => {
+          const clone = root.cloneNode(true);
+          for (const hidden of clone.querySelectorAll(".katex-mathml")) hidden.remove();
+          return (clone.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40);
+        };
+
+        const measureVisibleContentRect = (root) => {
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+          const addRect = (rc) => {
+            if (!rc || rc.width <= 0.5 || rc.height <= 0.5) return;
+            if (rc.left < minX) minX = rc.left;
+            if (rc.top < minY) minY = rc.top;
+            if (rc.right > maxX) maxX = rc.right;
+            if (rc.bottom > maxY) maxY = rc.bottom;
+          };
+          const walk = (node) => {
+            if (node.nodeType === 3) {
+              if ((node.nodeValue || "").trim().length > 0) {
+                const rg = document.createRange();
+                rg.selectNode(node);
+                addRect(rg.getBoundingClientRect());
+              }
+              return;
+            }
+            if (node.nodeType !== 1) return;
+            if (node.closest("svg") || isHiddenMathTwin(node) || !isEffectivelyVisible(node, document.body)) return;
+            if (node.classList?.contains("katex")) {
+              const face = node.querySelector(".katex-html") || node;
+              addRect(face.getBoundingClientRect());
+              return;
+            }
+            for (const ch of node.childNodes) walk(ch);
+          };
+          walk(root);
+          if (!Number.isFinite(minX)) return null;
+          return { left: minX, top: minY, right: maxX, bottom: maxY, width: maxX - minX, height: maxY - minY };
+        };
+
+        const atomicBlocks = [];
+        const claimedRoots = new Set();
+        const markClaimed = (root) => {
+          claimedRoots.add(root);
+          for (const d of root.querySelectorAll("*")) claimedRoots.add(d);
+        };
+
+        const hasDirectText = (el) => {
+          for (const ch of el.childNodes) {
+            if (ch.nodeType === 3 && (ch.nodeValue || "").trim().length > 0) return true;
+          }
+          return false;
+        };
+
+        const isInlineFlowChild = (c) => {
+          if (c.closest("svg")) return false;
+          const cs = getComputedStyle(c);
+          if (cs.position === "absolute" || cs.position === "fixed") return false;
+          return INLINE_TAGS.has(c.tagName) || c.classList?.contains("katex") || cs.display.startsWith("inline");
+        };
+
+        // Pass 1: Paragraph / mixed-inline containers (e.g. a row mixing Chinese text + inline .katex + <sub>/<sup>)
+        for (const el of stage.querySelectorAll("*")) {
+          if (claimedRoots.has(el) || el.closest("svg") || isHiddenMathTwin(el)) continue;
+          if (!isEffectivelyVisible(el, document.body)) continue;
+          if (el.classList?.contains("katex") || INLINE_TAGS.has(el.tagName)) {
+            const cs = getComputedStyle(el);
+            if (cs.position !== "absolute" && cs.position !== "fixed" && el.parentElement !== stage) continue;
+          }
+          const nonSvgChildren = [...el.children].filter((c) => !c.closest("svg") && !isHiddenMathTwin(c));
+          const hasSubBlocks = nonSvgChildren.some((c) => !isInlineFlowChild(c) && (c.textContent || "").trim().length > 0);
+          if (hasSubBlocks) continue;
+
+          const label = getCleanVisibleLabel(el);
+          if (!label) continue;
+          if (!hasDirectText(el) && !nonSvgChildren.some((c) => isInlineFlowChild(c))) continue;
+
+          const r = measureVisibleContentRect(el);
+          if (!r || r.width <= 1 || r.height <= 1) continue;
+          atomicBlocks.push({
+            el,
+            label,
+            ovlTok: overlapToken(el),
+            isCaption: Boolean(el.closest('[data-role="caption"]')),
+            x: r.left,
+            y: r.top,
+            w: r.width,
+            h: r.height,
+          });
+          markClaimed(el);
+        }
+
+        // Pass 2: Any remaining standalone .katex or [data-text-atomic] blocks
+        for (const kt of stage.querySelectorAll(".katex, [data-text-atomic]")) {
+          if (claimedRoots.has(kt) || kt.closest("svg")) continue;
+          if (!isEffectivelyVisible(kt, document.body) || isHiddenMathTwin(kt)) continue;
+          const r = measureVisibleContentRect(kt);
+          const label = getCleanVisibleLabel(kt);
+          if (r && r.width > 1 && r.height > 1 && label.length > 0) {
+            atomicBlocks.push({
+              el: kt,
+              label,
+              ovlTok: overlapToken(kt),
+              isCaption: Boolean(kt.closest('[data-role="caption"]')),
+              x: r.left,
+              y: r.top,
+              w: r.width,
+              h: r.height,
+            });
+          }
+          markClaimed(kt);
+        }
+
+        if (sr.width > 0 && sr.height > 0) {
+          for (const b of atomicBlocks) {
+            if (
+              b.x < sr.left - 3 ||
+              b.y < sr.top - 3 ||
+              b.x + b.w > sr.right + 3 ||
+              b.y + b.h > sr.bottom + 3
+            ) {
+              issues.push(
+                `HTML text "${b.label}" [${(b.x - sr.left).toFixed(1)},${(b.y - sr.top).toFixed(1)}..${(b.x + b.w - sr.left).toFixed(1)},${(b.y + b.h - sr.top).toFixed(1)}] clips ${stageSel} [0,0..${sr.width.toFixed(1)},${sr.height.toFixed(1)}]`
+              );
+            }
+            if (explainerGates && !b.isCaption && sr.height >= 400 && (b.y + b.h - sr.top) > sr.height * 0.86) {
+              issues.push(
+                `CAPTION_SAFEZONE_INTRUSION: HTML text "${b.label}" bottom ${(b.y + b.h - sr.top).toFixed(1)} exceeds 86% safe floor ${(sr.height * 0.86).toFixed(1)}`
+              );
+            }
+          }
+        }
+
+        for (let i = 0; i < atomicBlocks.length; i++) {
+          for (let j = i + 1; j < atomicBlocks.length; j++) {
+            const a = atomicBlocks[i];
+            const b = atomicBlocks[j];
+            if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+            if (a.ovlTok && a.ovlTok === b.ovlTok) continue;
+            const ow = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+            const oh = Math.min(a.y + a.h - 2, b.y + b.h - 2) - Math.max(a.y + 2, b.y + 2);
+            if (ow > 3 && oh > 2) {
+              issues.push(
+                `HTML text blocks overlap (${ow.toFixed(1)}x${oh.toFixed(1)}): "${a.label}" vs "${b.label}"`
+              );
+            }
+          }
+        }
       }
 
       return issues;
-    }, { stageSel, maxStageHeight, headerLeftSel, headerRightSel, explainerGates });
+    }, { stageSel, maxStageHeight, headerLeftSel, headerRightSel, explainerGates, checkHtmlText, forbidOutlinedSvg });
 
     for (const iss of frameIssues) {
       pushUnique(`${cp.label}${iss}`);
@@ -522,7 +712,76 @@ async function runSelfTest(playwrightFrom) {
       }
       console.log(`  [PASS rejected ${neg}]: ${byName[neg].issues[0]}`);
     }
-    console.log("audit_svg_dom_layout --self-test PASSED (clean passed; 4/4 negative mutations rejected).");
+
+    // Extended 4-quadrant tests for --check-html-text & --forbid-outlined-svg
+    const emptyStageFile = path.join(tmpDir, "empty-stage.html");
+    fs.writeFileSync(
+      emptyStageFile,
+      wrap(`<div class="topbar"><div class="hdr-lockup"><span>L01</span></div><div class="era-pill">第一幕</div></div>`, ``)
+    );
+
+    const katexCleanFile = path.join(tmpDir, "katex-clean-supsub.html");
+    fs.writeFileSync(
+      katexCleanFile,
+      wrap(
+        `<div class="topbar"><div class="hdr-lockup"><span>L01</span></div><div class="era-pill">第一幕</div></div>`,
+        `<div style="padding:24px;color:#fff;font-size:28px;display:flex;flex-direction:column;gap:18px;">
+          <div class="formula-row">当 <span class="katex" style="position:relative;display:inline-block;">
+            <span class="katex-mathml" style="position:absolute;clip:rect(1px, 1px, 1px, 1px);padding:0;border:0;height:1px;width:1px;overflow:hidden;">x_0^2 + 1 = 0</span>
+            <span class="katex-html" aria-hidden="true"><span>x</span><span style="font-size:18px;vertical-align:-0.25em;">0</span><span style="font-size:18px;vertical-align:0.45em;margin-left:-4px;">2</span><span> + 1 = 0</span></span>
+          </span> 时无实数解</div>
+          <div class="chem-row">电解反应：2H<sub>2</sub>O → 2H<sub>2</sub>↑ + O<sub>2</sub>↑</div>
+          <svg data-svg-role="illustration" viewBox="0 0 200 80" style="width:200px;height:80px;"><defs><path id="glyph-0-1" d="M0,0 L10,10"/></defs><use href="#glyph-0-1" x="10" y="10"/><use href="#glyph-0-1" x="30" y="10"/></svg>
+        </div>`
+      )
+    );
+
+    const htmlCollideFile = path.join(tmpDir, "html-katex-collide.html");
+    fs.writeFileSync(
+      htmlCollideFile,
+      wrap(
+        `<div class="topbar"><div class="hdr-lockup"><span>L01</span></div><div class="era-pill">第一幕</div></div>`,
+        `<div style="position:relative;width:800px;height:300px;color:#fff;font-size:32px;">
+          <div class="katex" style="position:absolute;left:80px;top:60px;"><span class="katex-html">f(x) = a(x - h)² + k</span></div>
+          <div style="position:absolute;left:110px;top:68px;">顶点坐标 (h, k) 判别式 Δ = 0</div>
+        </div>`
+      )
+    );
+
+    const outlinedSvgFile = path.join(tmpDir, "outlined-typst-svg.html");
+    fs.writeFileSync(
+      outlinedSvgFile,
+      wrap(
+        `<div class="topbar"><div class="hdr-lockup"><span>L01</span></div><div class="era-pill">第一幕</div></div>`,
+        `<svg viewBox="0 0 600 180" style="width:600px;height:180px;">
+          <defs><path id="glyph-0-1" d="M0,0 L14,0 L14,20 L0,20 Z"/></defs>
+          <g class="typst-text"><use href="#glyph-0-1" x="40" y="50"/><use href="#glyph-0-1" x="58" y="50"/><use href="#glyph-0-1" x="76" y="50"/></g>
+        </svg>`
+      )
+    );
+
+    const extRes = await runAudit(
+      [emptyStageFile, katexCleanFile, htmlCollideFile, outlinedSvgFile],
+      15000,
+      playwrightFrom,
+      { checkHtmlText: true, forbidOutlinedSvg: true }
+    );
+    const extByName = Object.fromEntries(extRes.map((r) => [path.basename(r.file), r]));
+    for (const pos of ["empty-stage.html", "katex-clean-supsub.html"]) {
+      if (!extByName[pos].ok) {
+        console.error(`SELF-TEST FAIL: ${pos} failed unexpectedly:`, extByName[pos].issues);
+        return 1;
+      }
+      console.log(`  [PASS accepted ${pos}]`);
+    }
+    for (const neg of ["html-katex-collide.html", "outlined-typst-svg.html"]) {
+      if (extByName[neg].ok) {
+        console.error(`SELF-TEST FAIL: ${neg} was NOT rejected!`);
+        return 1;
+      }
+      console.log(`  [PASS rejected ${neg}]: ${extByName[neg].issues[0]}`);
+    }
+    console.log("audit_svg_dom_layout --self-test PASSED (3/3 positive & empty cases passed; 6/6 negative mutations rejected).");
     return 0;
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -542,6 +801,8 @@ function parseArgs(argv) {
     headerRightSelector: ".topbar .era-pill",
     sampleTimes: "end",
     explainerGates: false,
+    checkHtmlText: false,
+    forbidOutlinedSvg: false,
   };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
@@ -556,6 +817,8 @@ function parseArgs(argv) {
     else if (a === "--header-right-selector") out.headerRightSelector = argv[++i];
     else if (a === "--sample-times") out.sampleTimes = argv[++i];
     else if (a === "--explainer-gates") out.explainerGates = true;
+    else if (a === "--check-html-text") out.checkHtmlText = true;
+    else if (a === "--forbid-outlined-svg") out.forbidOutlinedSvg = true;
     else throw new Error(`Unknown argument: ${a}`);
   }
   return out;
@@ -592,6 +855,8 @@ const results = await runAudit(files, args.timeoutMs, args.playwrightFrom, {
   headerRightSelector: args.headerRightSelector,
   sampleTimes: args.sampleTimes,
   explainerGates: args.explainerGates,
+  checkHtmlText: args.checkHtmlText,
+  forbidOutlinedSvg: args.forbidOutlinedSvg,
 });
 const failed = results.filter((r) => !r.ok);
 if (args.json) {
