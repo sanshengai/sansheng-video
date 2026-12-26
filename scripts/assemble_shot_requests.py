@@ -20,12 +20,18 @@ if str(SCRIPT_DIR) not in sys.path:
 from lint_video_prompt import (
     CAM_MOVE_RE, lint_shot_prompt, shot_changes_light, strip_negated_clauses, strip_producer_directives,
 )
+import shot_card
 import unitctl
 
 SHOT_FIELDS = ("id", "segment", "first_frame", "action", "camera", "ambient", "end_state",
                "ambience", "foley")
 WINDOWS = ("0-3s", "3-7s", "7-10s")
 MUSIC_NONE = "none (no background music; the score is added in post)"
+PROMPT_STYLES = ("classic", "card")  # card stays opt-in until it wins a filmed blind comparison
+CARD_PROFILES = frozenset({
+    "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous", "muse-t2v", "grok-r2v", "omni-ref",
+    "flow-i2v", "flow-r2v", "flow-t2v", "openweights-i2v", "openweights-h3",
+})
 PROFILES = (
     "i2v-continuous", "legacy", "keyframe", "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous",
     "muse-t2v", "grok-r2v", "omni-ref", "flow-i2v", "flow-r2v", "flow-t2v", "openweights-i2v", "openweights-h3",
@@ -222,6 +228,9 @@ def load(path, profile="legacy"):
     default_prof = normalize_profile(profile)
     for shot in shots:
         eff_prof = resolve_profile(shot, default_prof)
+        shot_card.fill_fields(shot, locks)
+        if shot.get("prompt_style") not in (None, *PROMPT_STYLES):
+            raise ValueError(f"{shot.get('id', '?')} prompt_style 须为 {' 或 '.join(PROMPT_STYLES)}")
         muse = _muse_options(shot, eff_prof)
         if muse:
             req_fields = ("id", "segment", "camera", "ambient")
@@ -509,7 +518,52 @@ def _resolve_visual_policy_clauses(shot: dict, locks: dict, *, for_video: bool) 
 
 def compile_request(shot, locks, segments, style="default", profile="legacy"):
     """Compile an IR shot into a model-ready prompt, minus notes addressed to the producer."""
+    norm = "muse-i2v-continuous" if profile == "i2v-continuous" else profile
+    if shot.get("prompt_style") == "card" and norm in CARD_PROFILES:
+        return strip_producer_directives(_compile_card(shot, locks, segments, style=style, profile=norm))
     return strip_producer_directives(_compile_request(shot, locks, segments, style=style, profile=profile))
+
+
+def _h3_snap(shot):
+    """MiniMax H3 only renders 17k+5 frames at 24 fps."""
+    dur_s = float(shot.get("duration") or shot.get("duration_s") or shot.get("seconds") or 6.0)
+    raw_f = max(90, min(362, int(round(dur_s * 24))))
+    rem_f = (raw_f - 5) % 17
+    return round(min(362, raw_f if rem_f == 0 else raw_f + (17 - rem_f)) / 24.0, 2)
+
+
+def _h3_header(shot, locks):
+    end_frame = (shot.get("end_frame") or shot.get("last_frame") or "").strip()
+    refs_dict = locks.get("refs", {})
+    if shot.get("refs"):
+        parts = ["start frame (0.00 seconds)"] if shot.get("frame_image") or shot.get("first_frame") else []
+        for r in shot["refs"]:
+            use = (refs_dict.get(r) or {}).get("use")
+            parts.append(f"{r} ({use})" if use else r)
+        if end_frame:
+            # Last, so the numbering of the start frame and references never shifts.
+            parts.append(f"end frame ({_h3_snap(shot):.2f} seconds)")
+        return "Reference pictures: " + "; ".join(f"<Picture {i}> = {p}" for i, p in enumerate(parts, 1)) + "."
+    if end_frame:
+        return (
+            "How the reference pictures align with the target video — "
+            "Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
+            f"Picture 2 (from Shot 1) aligns with the {_h3_snap(shot):.2f}-second mark of the target video."
+        )
+    return "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced."
+
+
+def _compile_card(shot, locks, segments, *, style, profile):
+    muse = _muse_options(shot, profile)
+    world, _ = resolve(shot, segments)
+    return shot_card.translate(
+        shot, locks, profile=profile,
+        style=format_style((locks.get("style") or {}).get(style) or "", for_video=True),
+        world=(locks.get("worlds") or {}).get(world, ""),
+        h3_header=_h3_header(shot, locks) if profile == "openweights-h3" else "",
+        muse_audio=_audio_line(shot) if muse else "",
+        muse_timeline=_muse_timeline(shot, profile) if muse and muse.get("beats") else "",
+    )
 
 
 def _compile_request(shot, locks, segments, style="default", profile="legacy"):
@@ -634,40 +688,12 @@ def _compile_request(shot, locks, segments, style="default", profile="legacy"):
 
     if profile in ("openweights-i2v", "openweights-h3"):
         end_frame = (shot.get("end_frame") or shot.get("last_frame") or "").strip()
-        dur_s = float(shot.get("duration") or shot.get("duration_s") or shot.get("seconds") or 6.0)
-        raw_f = max(90, min(362, int(round(dur_s * 24))))
-        rem_f = (raw_f - 5) % 17
-        snapped_f = min(362, max(90, raw_f if rem_f == 0 else raw_f + (17 - rem_f)))
-        snapped_s = round(snapped_f / 24.0, 2)
         refs_list = shot.get("refs") or []
-        refs_dict = locks.get("refs", {})
         depth_ref = shot.get("depth_video") or locks.get("depth_video")
         use_structured_h3 = (profile == "openweights-h3") or bool(shot.get("structured_av") or locks.get("structured_av"))
 
         if use_structured_h3:
-            if refs_list:
-                has_start = bool(shot.get("frame_image") or shot.get("first_frame"))
-                parts = []
-                ord_idx = 1
-                if has_start:
-                    parts.append("<Picture 1> = start frame (0.00 seconds)")
-                    ord_idx = 2
-                for r in refs_list:
-                    use_txt = f" ({refs_dict[r]['use']})" if r in refs_dict and refs_dict[r].get("use") else ""
-                    parts.append(f"<Picture {ord_idx}> = {r}{use_txt}")
-                    ord_idx += 1
-                if end_frame:
-                    # Last, so the numbering of the start frame and references never shifts.
-                    parts.append(f"<Picture {ord_idx}> = end frame ({snapped_s:.2f} seconds)")
-                header = "Reference pictures: " + "; ".join(parts) + "."
-            elif end_frame:
-                header = (
-                    f"How the reference pictures align with the target video — "
-                    f"Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
-                    f"Picture 2 (from Shot 1) aligns with the {snapped_s:.2f}-second mark of the target video."
-                )
-            else:
-                header = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced."
+            header = _h3_header(shot, locks)
 
             # Official H3 guide: [Shot 1] opens with overall style and initial composition, then motion.
             desc_parts = []
@@ -920,6 +946,7 @@ def main():
     ap.add_argument("--shots", help="只拼这些镜头，逗号分隔，如 S13,S35")
     ap.add_argument("--style", default="default", help="locks.style 中的变体名")
     ap.add_argument("--profile", default="i2v-continuous", choices=PROFILES, help="默认输出编译模式（镜头级 profile/backend 字段可逐镜覆盖；旧 15 段台账显式传 legacy）")
+    ap.add_argument("--prompt-style", default="classic", choices=PROMPT_STYLES, help="classic 为默认写法；card 按镜头卡和各模型官方结构翻译（可选，镜头级 prompt_style 优先）")
     ap.add_argument("--lint", action="store_true", help="拼装后运行跨字段矛盾与后端能力边界校验，有 error 则退出码 1")
     ap.add_argument("--unit", help="单元目录（含 unit.json）；启用 Gate 1 全集一致性和能力校验，并在 --manifest-json 中写入绑定元数据")
     ap.add_argument("--manifest-json", help="可选输出后端中立的分发清单 JSON（含逐镜 resolved profile / backend_family / prompt / expected_output）")
@@ -929,6 +956,8 @@ def main():
     except ValueError as exc:
         raise SystemExit(f"镜头表有误：{exc}") from exc
     locks, segments = data["locks"], data.get("segments", {})
+    for s in data["shots"]:
+        s.setdefault("prompt_style", args.prompt_style)
     if args.style not in locks["style"]:
         raise SystemExit(f"未定义的风格变体：{args.style}")
 

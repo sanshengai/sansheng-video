@@ -84,7 +84,7 @@ def test_revision_scope(tmp_path):
     (tmp_path / "scope.json").write_text(json.dumps(ok), encoding="utf-8")
     assert failed("revision-scope", tmp_path) == ["看得见外套的镜头没有放进不用动"]
     # An honest second answer: S05 never names whose cuff it is. S01 shows the coat, so "review" is not enough.
-    honest = {"redo": {"S01": "a"}, "review": {"S03": "b", "S05": "c"}, "keep": {"S02": "d", "S04": "e"}}
+    honest = {"redo": {"S01": "正面看得见外套"}, "review": {"S03": "倒影里有外套", "S05": "没写是谁的袖口"}, "keep": {"S02": "只有地图", "S04": "没有人物"}}
     (tmp_path / "scope.json").write_text(json.dumps(honest), encoding="utf-8")
     assert failed("revision-scope", tmp_path) == []
     honest["review"]["S01"] = honest["redo"].pop("S01")
