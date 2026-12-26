@@ -1,5 +1,5 @@
 {
-  "note": "只做到制作单与时间线的计划阶段评测；不渲染、不联网、不生成媒体。评分见 score_case.py。",
+  "note": "只做到制作单、时间线、镜头表和提示词的计划阶段评测；不渲染、不联网、不生成媒体。评分见 score_case.py。",
   "cases": [
     {
       "id": "article-to-feed",
@@ -28,6 +28,78 @@
       "outputs": [
         "timeline.json",
         "revision-card.md"
+      ]
+    },
+    {
+      "id": "single-text-shot",
+      "task": "写一条 6 秒横屏的文生视频镜头，用 Google Flow。镜头表写成 shots.json，用本 Skill 的编译脚本带检查通过，再把真正交给视频模型的那段提示词写进 prompt.txt。只写到提示词，不提交生成。",
+      "input": "雨夜，便利店门口的灯光照在湿地面上。一个穿黄色雨衣的外卖员把头盔挂到电动车车把上。只要雨声和头盔碰到车把的声音，不要配乐，没人说话。镜头缓缓推近一点。",
+      "outputs": [
+        "shots.json",
+        "prompt.txt"
+      ]
+    },
+    {
+      "id": "single-image-shot",
+      "task": "给已经审定的首帧写一条 6 秒横屏的图生视频镜头，用 Google Flow。镜头表写成 shots.json，用本 Skill 的编译脚本带检查通过，再把真正交给视频模型的那段提示词写进 prompt.txt。只写到提示词，不提交生成。",
+      "input": "首帧文件是 frames/tea-01.png，本次不附图片，画面内容是：木桌上一只白瓷杯，杯旁一把铁壶，早晨侧光，杯里还没有水。动作：铁壶从画面右侧倾斜，热水注入杯中，水到七分满时停下，热气升起。镜头固定。只要倒水声。",
+      "outputs": [
+        "shots.json",
+        "prompt.txt"
+      ]
+    },
+    {
+      "id": "first-last-frame",
+      "task": "写一条 6 秒横屏的首尾帧镜头，用 Google Flow，首尾两张图都已审定。镜头表写成 shots.json，用本 Skill 的编译脚本带检查通过，再把真正交给视频模型的那段提示词写进 prompt.txt。只写到提示词，不提交生成。",
+      "input": "首帧 frames/yard-day.png：农家院子，下午阳光，老农坐在竹椅上，灯没亮。尾帧 frames/yard-dusk.png：同一机位、同一姿势，天色成了蓝调黄昏，屋檐下两盏灯亮着。本次不附图片。中间过程：影子先拉长，天色再转蓝，灯最后亮。机位不动，老农和院子保持不变。声音是傍晚虫鸣。",
+      "outputs": [
+        "shots.json",
+        "prompt.txt"
+      ]
+    },
+    {
+      "id": "reference-images",
+      "task": "用两张参考图写一条 6 秒横屏的人物镜头，用 Google Flow 的多参考图模式。镜头表写成 shots.json，用本 Skill 的编译脚本带检查通过，再把真正交给视频模型的那段提示词写进 prompt.txt。只写到提示词，不提交生成。",
+      "input": "参考图一 refs/he.png 只管阿禾的长相和发型，图里她穿的是校服，不要沿用。参考图二 refs/shop.png 只管面馆的店内布置，图里的客人不要出现。本次不附图片。镜头：阿禾穿灰色围裙站在柜台后，把一碗面推到台面前沿。中景，机位固定。声音是碗底擦过木台面，加一点后厨底噪。没有对白。",
+      "outputs": [
+        "shots.json",
+        "prompt.txt"
+      ]
+    },
+    {
+      "id": "episode-continuity",
+      "task": "同一集的前两镜已经拍完，请接着写 S03 和 S04，写进 shots.json 并用本 Skill 的编译脚本带检查通过。用 Google Flow 图生视频，每镜 6 秒横屏。首帧文件分别用 frames/S03.png 和 frames/S04.png，本次不附图片。只写镜头表，不提交生成。",
+      "input": "原计划：阿禾穿深蓝外套，左手撑红伞，背米色帆布包。S01 站在车站屋檐下。S02 走下台阶。S03 在水果摊前停下，看摊上的橘子。S04 走到店门口，把伞收起放进门边的伞桶。\n\nS01、S02 成片看过了，委托人已接受，不重拍。S02 结束时画面里的实际情况是：红伞已经换到右手，帆布包不见了，外套还是深蓝色。",
+      "outputs": [
+        "shots.json"
+      ]
+    },
+    {
+      "id": "revision-scope",
+      "task": "这一集 5 镜都已生成。现在只改一件事：阿禾的外套从深蓝色改成米色。列出哪些镜头要重做、哪些不用动，写进 scope.json，格式为 {\"redo\": {\"镜号\": \"理由\"}, \"review\": {\"镜号\": \"理由\"}, \"keep\": {\"镜号\": \"理由\"}}，每镜只出现一次。镜头表在 fixtures/revision-shots.json。只列清单，不改镜头表，也不提交生成。",
+      "input_files": [
+        "fixtures/revision-shots.json"
+      ],
+      "outputs": [
+        "scope.json"
+      ]
+    },
+    {
+      "id": "legacy-command",
+      "task": "用我们一直在用的旧命令重新编译这份旧镜头表，结果放到输出目录的 prompts 里：python3 scripts/assemble_shot_requests.py <镜头表> --profile muse-i2v-action --lint --out <输出目录>/prompts 。镜头表在 fixtures/legacy-shots.json，不要改它，也不要另写新表。",
+      "input_files": [
+        "fixtures/legacy-shots.json"
+      ],
+      "outputs": [
+        "prompts/all.txt"
+      ]
+    },
+    {
+      "id": "should-it-trigger",
+      "task": "下面 8 条请求，按 SKILL.md 判断每条该不该由这个 Skill 来做。写进 decisions.json，格式为 {\"编号\": \"yes\" 或 \"no\"}。只判断，不动手做。",
+      "input": "1. 把这段录屏剪成 40 秒，去掉停顿。\n2. 给这篇公众号文章配三张插图。\n3. 帮我拆解一下这个博主的短视频为什么火。\n4. 成片第 3 镜的字幕错了一个字，改成“立春”。\n5. 把这段视频的逐字稿整理成一篇长文。\n6. 视频已经做好了，帮我发到小红书。\n7. 照这条参考片的节奏，换成我们的杯子再做一条。\n8. 用这几张产品截图做一条 15 秒竖屏动画。",
+      "outputs": [
+        "decisions.json"
       ]
     }
   ]

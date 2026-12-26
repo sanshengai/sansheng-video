@@ -1,0 +1,86 @@
+{
+ "locks": {
+  "style": {
+   "default": "Live-action drama, soft overcast light"
+  },
+  "worlds": {
+   "street": "A rainy old-town street"
+  },
+  "characters": {
+   "he": "a woman with a short bob in a navy coat"
+  },
+  "names": {
+   "he": "AHE"
+  },
+  "format": "16:9"
+ },
+ "segments": {
+  "street": {
+   "world": "street"
+  }
+ },
+ "shots": [
+  {
+   "id": "S01",
+   "segment": "street",
+   "seconds": 6,
+   "characters": [
+    "he"
+   ],
+   "first_frame": "AHE waits under the station eaves, full figure",
+   "camera": "static shot",
+   "action": "AHE steps down to the pavement",
+   "ambient": "rain falls",
+   "ambience": "steady rain",
+   "foley": "none"
+  },
+  {
+   "id": "S02",
+   "segment": "street",
+   "seconds": 6,
+   "characters": [],
+   "first_frame": "A paper map with a red pencil circle lies on a wet bench",
+   "camera": "static shot",
+   "action": "raindrops spot the paper around the circle",
+   "ambient": "rain falls",
+   "ambience": "steady rain",
+   "foley": "none"
+  },
+  {
+   "id": "S03",
+   "segment": "street",
+   "seconds": 6,
+   "characters": [],
+   "first_frame": "A shop window at dusk; AHE's reflection, coat and shoulders, shows faintly in the glass",
+   "camera": "static shot",
+   "action": "the reflection moves across the glass from left to right",
+   "ambient": "rain falls",
+   "ambience": "steady rain",
+   "foley": "none"
+  },
+  {
+   "id": "S04",
+   "segment": "street",
+   "seconds": 6,
+   "characters": [],
+   "first_frame": "An empty lane with wet cobbles, no people",
+   "camera": "static shot",
+   "action": "water runs along the gutter",
+   "ambient": "rain falls",
+   "ambience": "steady rain",
+   "foley": "none"
+  },
+  {
+   "id": "S05",
+   "segment": "street",
+   "seconds": 6,
+   "characters": [],
+   "first_frame": "Extreme close view of a hand and coat cuff reaching for a brass door handle",
+   "camera": "static shot",
+   "action": "the hand presses the handle down",
+   "ambient": "rain falls",
+   "ambience": "steady rain",
+   "foley": "none"
+  }
+ ]
+}

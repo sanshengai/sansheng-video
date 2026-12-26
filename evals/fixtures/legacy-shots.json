@@ -1,0 +1,56 @@
+{
+ "locks": {
+  "style": {
+   "default": "Live-action drama, soft overcast light"
+  },
+  "worlds": {
+   "street": "A rainy old-town street"
+  },
+  "characters": {
+   "he": "a woman with a short bob in a navy coat"
+  },
+  "names": {
+   "he": "AHE"
+  },
+  "format": "16:9"
+ },
+ "segments": {
+  "street": {
+   "world": "street"
+  }
+ },
+ "shots": [
+  {
+   "id": "S01",
+   "segment": "street",
+   "seconds": 6,
+   "characters": [
+    "he"
+   ],
+   "first_frame": "AHE stands beside a wooden door, one hand on the latch",
+   "camera": "static shot",
+   "action": [
+    "AHE pushes the door halfway open",
+    "the door rests ajar"
+   ],
+   "ambient": "rain falls",
+   "ambience": "steady rain",
+   "foley": "none"
+  },
+  {
+   "id": "S02",
+   "segment": "street",
+   "seconds": 6,
+   "characters": [
+    "he"
+   ],
+   "first_frame": "AHE sits at a table by the window",
+   "camera": "static shot",
+   "action": "AHE lifts a teacup to chest height",
+   "ambient": "rain falls",
+   "ambience": "steady rain",
+   "foley": "none",
+   "end_state": "the cup is held at chest height"
+  }
+ ]
+}
