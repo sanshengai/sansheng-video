@@ -34,8 +34,13 @@ def test_handbook_example_compiles(tmp_path, style):
 @pytest.mark.parametrize("change, hint", [
     (lambda d: d["locks"].update(style="warm light"), "locks.style"),
     (lambda d: d["locks"].update(worlds="a room"), "locks.worlds"),
+    (lambda d: d["locks"]["worlds"].update(house={"desc": "a room"}), "locks.worlds.house"),
+    (lambda d: d["locks"]["characters"].update(he={"desc": "a woman"}), "locks.characters.he"),
+    (lambda d: d["shots"][0].update(camera={"move": "static shot"}), "camera 直接写在镜头上时须为文字"),
+    (lambda d: d["shots"][0].update(action={"move": "pushes door"}), "action 直接写在镜头上时须为文字"),
     (lambda d: d.pop("locks"), "缺 locks"),
     (lambda d: d.update(shots=[]), "缺 shots"),
+    (lambda d: d.update(shots=["S01"]), "镜头对象"),
     (lambda d: d.clear(), "缺 shots"),
 ])
 def test_wrong_shape_says_how_to_fix(tmp_path, change, hint):
@@ -44,3 +49,10 @@ def test_wrong_shape_says_how_to_fix(tmp_path, change, hint):
     result = compile_table(tmp_path, data)
     assert result.returncode != 0
     assert hint in result.stderr and "Traceback" not in result.stderr
+
+
+def test_structured_style_dict_remains_legal(tmp_path):
+    data = handbook_table()
+    data["locks"]["style"]["default"] = {"anchor": "Live-action", "light": "soft natural light"}
+    result = compile_table(tmp_path, data)
+    assert result.returncode == 0, result.stdout + result.stderr

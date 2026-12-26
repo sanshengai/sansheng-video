@@ -32,7 +32,7 @@
 
 看完一条片，记下人物、服装、道具的实际样子，后面对不上的镜头会列出来。改了设定后，对比新旧镜头表，分成要重做、先看一眼、不用动三组。生成前可把首帧拼成一张图整段看，并附预计积分。做法见[连续性手册](references/continuity.md)。
 
-单镜提示词可选用[镜头卡](references/shot-card.md)：写清谁、怎么动、动多少、结果如何，再按目标模型的结构翻译。这种写法还没做完实拍对比，默认仍是原来的写法。
+单镜提示词可选用[镜头卡](references/shot-card.md)：写清谁、怎么动、动多少、结果如何，再按目标模型的结构翻译。该写法未经实拍验证，默认仍是原来的写法。
 
 ## 30 秒离线试跑（零 API 密钥）
 
@@ -111,7 +111,7 @@ Choose a [delivery profile](references/standards.md#视频交付档位) before r
 
 [Series production](references/series.md) supports reversible source edits for all three tracks. For explanatory animation, the Agent renders a complete sample, applies feedback and locks the confirmed template before batch rendering. Seventeen treatments share one timeline, with independent caption timing, attributed data, layout checks and resumable per-episode output.
 
-For multi-shot AI films, [continuity checks](references/continuity.md) compare later shots with what was actually generated, and turn a design change into three lists: redo, review and keep. The optional [shot card](references/shot-card.md) describes one shot once and compiles it for each model's documented structure. Side-by-side footage tests are still pending, so the classic prompt style remains the default.
+For multi-shot AI films, [continuity checks](references/continuity.md) compare later shots with what was actually generated, and turn a design change into three lists: redo, review and keep. The optional [shot card](references/shot-card.md) describes one shot once and compiles it for each model's documented structure. It has not yet been validated on filmed blind comparisons, so the classic prompt style remains the default.
 
 **`sansheng-video`** is a single-entry, hands-free Agent Skill for hybrid-media video production. It shares one integer-frame master timeline (`production_plan.json` -> `EDL JSON v2`) across online archival/editorial sourcing, AI video generation, code/STEM animation + sparse alpha overlays, and real media editing, enforcing deterministic end-state gates without micromanaging frontier LLMs:
 

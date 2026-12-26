@@ -228,9 +228,22 @@ def check_table_shape(data):
     locks = data.get("locks")
     if not isinstance(locks, dict):
         raise ValueError('缺 locks，写成 {"style": {"default": "画风"}, "worlds": {"场景名": "场景描述"}, "characters": {}}')
-    for key, sample in (("style", '{"default": "画风描述"}'), ("worlds", '{"场景名": "场景描述"}')):
+    for key, sample in (("style", '{"default": "画风描述"}'), ("worlds", '{"场景名": "场景描述"}'), ("characters", '{"角色名": "外貌服装描述"}')):
         if key in locks and not isinstance(locks[key], dict):
             raise ValueError(f"locks.{key} 要写成“名字: 描述”，例如 {sample}")
+    for key in ("worlds", "characters"):
+        for name, val in (locks.get(key) or {}).items():
+            if not isinstance(val, str):
+                raise ValueError(f"locks.{key}.{name} 要写成一句描述文字，不要再套一层对象")
+    for idx, shot in enumerate(data["shots"], 1):
+        if not isinstance(shot, dict):
+            raise ValueError(f"shots 第 {idx} 项须为镜头对象")
+        sid = shot.get("id", f"#{idx}")
+        for field in ("camera", "first_frame", "end_state", "ambient", "ambience", "foley"):
+            if isinstance(shot.get(field), dict):
+                raise ValueError(f"{sid} 的 {field} 直接写在镜头上时须为文字；写成对象请放进 card")
+        if isinstance(shot.get("action"), dict):
+            raise ValueError(f"{sid} 的 action 直接写在镜头上时须为文字或分段数组；写成对象请放进 card.action")
 
 
 def load(path, profile="legacy"):
