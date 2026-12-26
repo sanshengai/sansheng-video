@@ -112,7 +112,7 @@ def test_distilled_muse_i2v_profiles_omit_style_world_and_cuts_to(tmp_path):
         id="S10",
         first_frame="standing left of well",
         action="",
-        camera="Locked-off tripod medium shot, zero pan, tilt, zoom or dolly",
+        camera="Locked-off medium shot, zero pan, tilt, zoom or dolly",
         ambient="hair and grass stirring lightly",
         end_state="",
         ambience="soft evening wind",
@@ -282,7 +282,7 @@ def test_grok_r2v_rejects_slow_and_cli_lint_blocks_conflicts(tmp_path):
 
     bad_shot = shot(
         id="B01",
-        camera="Locked-off tripod medium shot",
+        camera="Locked-off medium shot",
         action="Slow push-in while riders gallop away",
         end_state="empty road",
         ambience="wind",
@@ -424,7 +424,7 @@ def test_flow_profiles_compile_and_lint_clean_vs_violations():
     s_r2v = shot(
         id="FL02",
         first_frame="bright workshop bench on left, glass window on right",
-        camera="Medium shot, steady tripod hold",
+        camera="Medium shot, steady hold",
         action=["MINA raises the glass prism steadily"],
         ambient="light dust drifting in sunlit air",
         end_state="prism held steady in beam",
@@ -566,7 +566,7 @@ def test_unit_flag_enforces_whole_unit_pin_before_shots_filter_and_openweights_i
     s1 = shot(
         id="H01",
         first_frame="droplet resting on lotus leaf",
-        camera="Locked-off macro tripod shot",
+        camera="Locked-off macro shot",
         action=["droplet rolls gently across leaf surface"],
         ambient="subtle leaf sway",
         end_state="droplet balanced near center",

@@ -1,0 +1,14 @@
+{
+  "about": "会变的模型信息只放这里。每条写来源和核验日期；过了 90 天或与页面不一致时，以页面为准并更新本表。",
+  "models": {
+    "omni-1.2": {
+      "name": "Google Flow · Omni 1.2 Flash",
+      "seconds": [3, 15],
+      "credits": [
+        {"resolution": "720p", "max_seconds": 10, "per_second": 3},
+        {"resolution": "720p", "max_seconds": 15, "per_second": 6},
+        {"resolution": "360p", "max_seconds": 10, "per_second": 1}
+      ]
+    }
+  }
+}

@@ -13,7 +13,7 @@ def clean_still():
     return {
         "id": "1083-2",
         "start": "Exact start image as frame 1; 1 figure right of center (Zhang Jue, late 40s, gray-streaked beard, cloth headband, brown robe, wooden staff).",
-        "camera": "Locked-off tripod low-angle medium shot; zero pan, tilt, zoom or dolly; frame edges identical 0-10s.",
+        "camera": "Locked-off low-angle medium shot; zero pan, tilt, zoom or dolly; frame edges identical 0-10s.",
         "action": "0-10s: figure holds exact start pose with subtle breathing, mouth closed.",
         "ambient": "Torch flames flickering; robe hem stirring in evening wind.",
         "guard": "Single continuous shot; no readable writing; held staff stays in hand.",
@@ -157,7 +157,7 @@ def test_locked_still_drift_trigger_catches_bad_allows_negated_and_mutates():
     bad_water = {
         "id": "S01",
         "architectural_lock": True,
-        "camera": "Locked-off tripod wide shot.",
+        "camera": "Locked-off wide shot.",
         "action": "Hold courtyard static; gentle ripple shimmers softly across the still water surface inside the trough.",
         "audio": "Quiet wind only; no music, no speech.",
     }
@@ -176,7 +176,7 @@ def test_locked_still_drift_trigger_catches_bad_allows_negated_and_mutates():
     clean_locked = {
         "id": "S03",
         "architectural_lock": True,
-        "camera": "Locked-off tripod wide shot; zero camera drift.",
+        "camera": "Locked-off wide shot; zero camera drift.",
         "action": "Keep dry courtyard static with zero water ripples, zero sunbeams, zero sunset shift; only two tiny faint airborne dust specks drift slowly.",
         "audio": "Quiet air stillness only; no music, no speech.",
     }
@@ -237,7 +237,7 @@ def test_omni_ref_remake_gates_and_mutations():
         "id": "P05",
         "raw_prompt": (
             "S01 (0.00s-2.50s): Opening; Camera: Slow push-in on ceramic flask (@image1).\n"
-            "S02 (2.50s-5.00s): Hard cut; Camera: Locked-off tripod macro; hand steadies lid (@image2)."
+            "S02 (2.50s-5.00s): Hard cut; Camera: Locked-off macro; hand steadies lid (@image2)."
         ),
         "forbidden_source_terms": ["AcmeBrand", "原片商标字样"],
         "ref_count": 2,

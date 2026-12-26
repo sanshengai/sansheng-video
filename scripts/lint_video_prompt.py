@@ -316,6 +316,44 @@ def shot_changes_light(shot: dict) -> bool:
     return bool(LIGHT_CHANGE_RE.search(strip_negated_clauses(story)))
 
 
+# Hints: often fine, so they never block. Each one names something a video model tends to misread.
+BACK_REFERENCE_RE = re.compile(
+    r"\b(?:as\s+before|as\s+previously|like\s+before|(?:the\s+)?(?:previous|last|prior|earlier)\s+(?:shot|scene|clip|video)|same\s+as\s+(?:before|S\d+)"
+    r"|continu(?:es?|ing)\s+from\s+(?:S|shot\s*)\d+)\b"
+    r"|\bsame\s+(?:man|woman|person|girl|boy|child|character|outfit|clothes|room|place|street|house)\b"
+    r"(?!\s+(?:throughout|(?:as\s+)?(?:in|from|shown\s+in)\s+(?:the\s+)?(?:\w+\s+)?(?:image|frame|picture|photo|reference)|(?:as\s+)?(?:in\s+)?[@<]))"
+    r"|同上|如前|(?:和|与|接|同)?上一[镜个](?:镜头)?|前一镜", re.I)
+COLOR_VALUE_RE = re.compile(r"\b(?:[2-9]\d{3}|1[0-2]\d{3})\s?K\b|#[0-9a-f]{6}\b", re.I)
+TRIPOD_RE = re.compile(r"\btripods?\b|三脚架", re.I)
+CAMERA_FAMILIES = {
+    "pan": r"\bpan(?:s|ning)?\b|横摇", "tilt": r"\btilt(?:s|ing)?\b|俯仰",
+    "push": r"\b(?:push(?:es|ing)?|doll(?:y|ies|ying)|mov(?:es|ing)|creep(?:s|ing)?)[\s-]*(?:in|closer|forward)\b|推近",
+    "pull": r"\b(?:pull(?:s|ing)?|doll(?:y|ies|ying)|mov(?:es|ing))[\s-]*(?:back|out|away)\b|拉远",
+    "orbit": r"\b(?:orbit|arc)(?:s|ing)?\b|环绕", "crane": r"\b(?:crane|boom|pedestal)(?:s|ing)?\b|升降",
+    "zoom": r"\bzoom(?:s|ing)?\b|变焦", "truck": r"\b(?:truck(?:s|ing)?|lateral\s+(?:slide|track\w*))\b|横移",
+}
+
+
+def _check_prompt_hints(text: str, camera: str, mode: str) -> list[dict]:
+    if mode == "keyframe":
+        return []
+    found: list[dict] = []
+
+    def hint(code: str, message: str) -> None:
+        found.append({"code": code, "severity": "warning", "message": message})
+    clean = strip_negated_clauses(text)
+    if m := BACK_REFERENCE_RE.search(clean):
+        hint("back_reference", f"'{m.group(0)}' points at another shot; each clip is generated alone, so describe what is visible here.")
+    if m := COLOR_VALUE_RE.search(clean):
+        hint("color_value", f"'{m.group(0)}' is a lab value; plain words such as 'warm late-afternoon light' are followed more reliably.")
+    if TRIPOD_RE.search(clean):
+        hint("tripod_word", "The word 'tripod' can put a tripod in the picture; write 'locked-off' or 'static camera'.")
+    moves = [name for name, rx in CAMERA_FAMILIES.items() if re.search(rx, strip_negated_clauses(camera), re.I)]
+    if len(moves) > 1:
+        hint("stacked_camera_moves", f"Several camera moves in one shot ({', '.join(moves)}); one move with a clear start and end is easier to follow.")
+    return found
+
+
 def _field(shot: dict, *names: str) -> str:
     for name in names:
         val = shot.get(name)
@@ -1188,6 +1226,9 @@ def lint_shot_prompt(
 
     # 12b. Google Flow (Omni 1.2 / Veo 3.1) specific gates
     findings.extend(_check_flow_gates(shot, raw_prompt or combined, mode))
+
+    # 12c. Hints that never block
+    findings.extend(_check_prompt_hints(combined, camera, mode))
 
     # 13. Word budget warning
     limit = max_words if max_words is not None else DEFAULT_MAX_WORDS.get(mode, 120)
