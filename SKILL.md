@@ -20,7 +20,7 @@ metadata:
 | **改已有的片子** | 换一句字幕、改一镜、修声音 | [制作单与数字](references/standards.md) | 那条片所属路线的手册；[系列改稿](references/series.md) | 写好修订卡 `revision-card.md`；只动了要改的地方，其余逐项比对没变 |
 | **写或拍 AI 镜头** | 单镜提示词、首尾帧、参考图、几条短片 | [AI 视频](references/ai-video.md)、[镜头卡](references/shot-card.md) | [各模型用法](references/ai-adapters.md)、[Muse](references/muse.md)、[转场](references/transitions.md) | 镜头表能编译，`--lint` 没有拦截项；已生成的片子逐条过否决项 |
 | **整集 AI 视频** | 多镜、有人物或故事 | [制作单与数字](references/standards.md)、[AI 视频](references/ai-video.md)、[连续性](references/continuity.md) | 上一行各份；[多窗口并行](references/production-ops.md) | 上一行全部；`continuity.py check` 没有冲突；成片通过交付检查 |
-| **图解、课程、宣传片** | 文章转视频、数据图、公式、产品演示 | [制作单与数字](references/standards.md)、[代码动画](references/code-animation.md)、[图解](references/explainer-motion.md) 或 [数理](references/stem-animation.md) | [声音](references/audio-and-media.md) | 时间线和可读性检查通过；成片通过交付检查 |
+| **图解、课程、宣传片** | 文章转视频、数据图、公式、产品演示 | [制作单与数字](references/standards.md)、[代码动画](references/code-animation.md)、[图解](references/explainer-motion.md) 或 [数理](references/stem-animation.md) | [声音](references/audio-and-media.md) | 时间线检查通过；`check_readability.py` 的提示逐条改掉，要保留的在制作单写理由；成片通过交付检查 |
 | **系列与批量** | 定了模板出多集、按反馈改稿 | [制作单与数字](references/standards.md)、[系列制作](references/series.md)、所属路线的手册 | [声音](references/audio-and-media.md) | 作者认可过样片；每集各自通过检查，失败的集单独列出 |
 | **混编时事、历史、商业题材** | 要找真实影像、新闻、老照片 | [制作单与数字](references/standards.md)、[寻源](references/sourcing.md)、[版权](references/rights-and-credits.md) | [声音](references/audio-and-media.md)、[AI 视频](references/ai-video.md)、[代码动画](references/code-animation.md) | 来源总账和成片通过 `svideo.py verify` |
 | **剪口播、录屏、实拍** | 手里已有素材 | [真实素材剪辑](references/media-edl.md)、[制作单与数字](references/standards.md) | [声音](references/audio-and-media.md) | 剪辑单校验通过；成片通过交付检查 |

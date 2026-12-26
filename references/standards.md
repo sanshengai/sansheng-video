@@ -37,6 +37,9 @@
 
 ## 系列范围
 <`series` 模式必填：目标集数与共性规则>
+
+## 自主决定
+<可选：没问作者就定下的事，以及保留某条检查提示的理由>
 ```
 
 校验命令：`python3 scripts/check_brief.py brief.md --mode new [--profile-dir <dir>]`（缺必填二级标题直接阻断）。

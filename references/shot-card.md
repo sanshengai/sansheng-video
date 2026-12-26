@@ -22,20 +22,34 @@
 | `keep` / `change` | 必须不变的、允许变化的。同一项不能两边都写 |
 | `ending` | `settle` 动作收住；`cut_in_motion` 动到一半就切；`continue` 结束时还在动；`land_on_end_frame` 落到尾帧 |
 
+一份能直接编译的 `shots.json`。`style` 和 `worlds` 都要写成“名字: 描述”，默认画风的名字是 `default`：
+
 ```json
 {
-  "id": "S07", "segment": "house", "seconds": 6, "profile": "flow-i2v", "frame_image": "door-first.png",
-  "card": {
-    "purpose": "推门时切到门外",
-    "action": {"who": "the woman", "move": "leans her weight into the door and pushes the panel under her palm outward",
-               "amount": "until it is about half open", "result": "a band of daylight widens across the floor"},
-    "camera": {"move": "static shot"},
-    "sound": {"sfx": "old wood creaks", "ambience": "quiet room tone"},
-    "keep": ["her clothes", "the room"],
-    "ending": "cut_in_motion"
-  }
+  "locks": {
+    "style": {"default": "Live-action, soft natural light"},
+    "worlds": {"house": "An old timber house with a dim front room"},
+    "characters": {}
+  },
+  "segments": {"house": {"world": "house"}},
+  "shots": [
+    {
+      "id": "S07", "segment": "house", "seconds": 6, "profile": "flow-i2v", "frame_image": "door-first.png",
+      "card": {
+        "purpose": "推门时切到门外",
+        "action": {"who": "the woman", "move": "leans her weight into the door and pushes the panel under her palm outward",
+                   "amount": "until it is about half open", "result": "a band of daylight widens across the floor"},
+        "camera": {"move": "static shot"},
+        "sound": {"sfx": "old wood creaks", "ambience": "quiet room tone"},
+        "keep": ["her clothes", "the room"],
+        "ending": "cut_in_motion"
+      }
+    }
+  ]
 }
 ```
+
+编译并检查：`python3 scripts/assemble_shot_requests.py shots.json --out out/ --lint`。
 
 写的时候问三个问题：观众看得出谁在动、动了多少、最后怎样吗？图里已经有的东西是不是又说了一遍？结尾和下一镜接得上吗？
 

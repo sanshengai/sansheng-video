@@ -221,8 +221,21 @@ def _muse_options(shot, profile):
     return opts
 
 
+def check_table_shape(data):
+    """外层格式写错时，直接说清该怎么写。"""
+    if not isinstance(data, dict) or not isinstance(data.get("shots"), list) or not data["shots"]:
+        raise ValueError("缺 shots 列表，至少写一个镜头；完整例子见 references/shot-card.md")
+    locks = data.get("locks")
+    if not isinstance(locks, dict):
+        raise ValueError('缺 locks，写成 {"style": {"default": "画风"}, "worlds": {"场景名": "场景描述"}, "characters": {}}')
+    for key, sample in (("style", '{"default": "画风描述"}'), ("worlds", '{"场景名": "场景描述"}')):
+        if key in locks and not isinstance(locks[key], dict):
+            raise ValueError(f"locks.{key} 要写成“名字: 描述”，例如 {sample}")
+
+
 def load(path, profile="legacy"):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
+    check_table_shape(data)
     locks, segments, shots = data["locks"], data.get("segments", {}), data["shots"]
     seen = set()
     default_prof = normalize_profile(profile)
