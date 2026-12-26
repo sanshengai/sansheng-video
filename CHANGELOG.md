@@ -2,6 +2,13 @@
 
 ## [未发布]
 
+补齐叠加层二次烘焙防重影门禁、同帧屏幕文字重叠检查与片头片尾及播放器预览帧高清抽检表，在合成前拦住带字中间片二次叠字与同区轨道互压，并消除仅抽正片节拍漏检片头预览帧的盲区；既有 CLI 参数保持 100% 向后兼容。
+
+**新增**
+- **已烘焙底片二次叠字拦截与同区叠加轨道防碰撞门禁（`scripts/render_overlay.py`）**：叠加合成产物自动写入容器级 `sansheng_overlays_baked=1` 标记；当已带字中间成片被误当作干净底片二次送入 `apply_sparse_overlays()` 时直接阻断 `DOUBLE_OVERLAY_ON_BAKED_MASTER`（确需二次叠加可显式传 `allow_reoverlay=True`），并在调用 FFmpeg 前自动校验同时段 `overlay_tracks` 是否在同一区域重叠超过 `10%`（`OVERLAY_TRACK_COLLISION`，不同方位角标或顺序错开时段正常放行）。
+- **时间线屏幕文字同帧重叠与重复叠绘检查（`scripts/check_readability.py`）**：新增 `check_text_overlaps()`，对 `texts[]` 与各镜头 `reads[]` 检测同时段 `box` 包围盒交叠（`>10%`）及同一文字在同一镜头同时段被重复渲染两次的重影隐患（`文字重叠`，支持 `--strict-alignment` 批产前置硬拦截；上下分行的双语字幕与跨时段复现文案零误报）。
+- **片头片尾与播放器静止预览帧 960px 高清联系表（`scripts/qa_delivery.py --preview-sec`、`references/delivery-and-qa.md`）**：每次运行自动生成 `bookends_sheet.jpg`（写入 `sheets.bookends`），固定覆盖 `0.0s` 首帧、`0.6s` 显式标识窗、`--preview-sec`（默认 `2.2s`，对应网页 `<video>` 常见 `#t=` 静止预览帧）、正片首拍与片尾署名帧，杜绝仅按正片节拍抽帧或 `360px` 小缩略图漏检片头重影。
+
 ## [4.8.0] -- 2026-12-25
 
 补齐路线 B 浏览器几何预检对 HTML/KaTeX 公式层叠与转曲轮廓 SVG 的检测盲区，在渲染出片前左移拦住 DOM 公式互压、舞台越界与不可审计轮廓字；默认 CLI 参数保持 100% 向后兼容。

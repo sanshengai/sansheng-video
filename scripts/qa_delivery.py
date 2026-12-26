@@ -309,6 +309,78 @@ def measure_cadence_stutter(
     }
 
 
+def export_bookends_preview_sheet(
+    video: Path,
+    out_dir: Path,
+    *,
+    duration_s: float,
+    preview_sec: float = 2.2,
+    first_beat_s: float | None = None,
+) -> str | None:
+    """Export high-readability 960px-wide bookend & resting-preview inspection sheet (`bookends_sheet.jpg`).
+
+    Covers opening frame (0.0s), explicit disclosure window (0.6s), player resting preview timestamp
+    (e.g. `#t=2.2`), first content beat, and closing credits frame so bumper/preview ghosting is never
+    hidden outside body beat sampling or downscaled away in 360px hook thumbnails.
+    """
+    if duration_s <= 0:
+        return None
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+
+    cand_times: list[tuple[str, float]] = [("open_0.0s", 0.0)]
+    if duration_s >= 0.9:
+        cand_times.append(("disclosure_0.6s", 0.6))
+    if 0.05 < preview_sec < duration_s - 0.05:
+        cand_times.append((f"preview_{preview_sec:.2f}s", float(preview_sec)))
+    if first_beat_s is not None and 0.2 < first_beat_s < duration_s - 0.1:
+        cand_times.append((f"first_beat_{first_beat_s:.2f}s", float(first_beat_s)))
+    if duration_s >= 3.5:
+        cand_times.append((f"closing_{max(0.0, duration_s - 2.5):.2f}s", max(0.0, duration_s - 2.5)))
+
+    picked: list[tuple[str, float]] = []
+    for label, ts in cand_times:
+        if all(abs(ts - prev_t) >= 0.18 for _, prev_t in picked):
+            picked.append((label, ts))
+
+    tiles: list[Any] = []
+    with tempfile.TemporaryDirectory(prefix="qa_bookends_") as td:
+        for idx, (label, ts) in enumerate(picked):
+            fp = Path(td) / f"bk_{idx}.jpg"
+            pr = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error", "-ss", f"{ts:.3f}", "-i", str(video),
+                    "-frames:v", "1", "-vf", "scale='min(960,iw)':-2", "-q:v", "2", str(fp),
+                ],
+                capture_output=True,
+            )
+            if pr.returncode == 0 and fp.is_file() and fp.stat().st_size > 0:
+                im = Image.open(fp).convert("RGB")
+                d = ImageDraw.Draw(im)
+                tag = f"{label} (@{ts:.2f}s)"
+                d.rectangle([0, 0, min(im.width, len(tag) * 8 + 16), 24], fill=(0, 0, 0))
+                d.text((6, 5), tag, fill=(255, 255, 190))
+                tiles.append(im)
+
+    if not tiles:
+        return None
+    tw, th = tiles[0].size
+    cols = min(2, len(tiles))
+    rows = (len(tiles) + cols - 1) // cols
+    sheet_im = Image.new("RGB", (tw * cols, th * rows), (18, 22, 20))
+    for idx, tile in enumerate(tiles):
+        if tile.size != (tw, th):
+            tile = tile.resize((tw, th))
+        sheet_im.paste(tile, ((idx % cols) * tw, (idx // cols) * th))
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / "bookends_sheet.jpg"
+    sheet_im.save(out_path, quality=90)
+    return str(out_path)
+
+
 def build_summary_md(s):
     L = ["# 成片测量摘要", "", f"文件：{s['video']}", ""]
     ld = s["loudness"]
@@ -340,9 +412,10 @@ def build_summary_md(s):
                  "画面变化常落在镜头边界之后，对不上属正常，不要为此改时间线")
     L += ["", "## 联系表", ""]
     uses = {"hook": "0–3 秒每 0.5 秒一帧，看静音开头能不能看懂这是什么、要做什么",
+            "bookends": "片头显式标窗、播放器默认停留预览帧与片尾署名高清抽帧（960px 宽，排查二次叠字重影与头尾漏抽）",
             "phone": "每秒一帧缩成手机宽度，看字在手机上是否看得清",
             "beats": "每个节拍点后取一帧，逐段看每段画面"}
-    for k in ("hook", "phone", "beats"):
+    for k in ("hook", "bookends", "phone", "beats"):
         L.append(f"- {s['sheets'].get(k) or '（未生成）'}：{uses[k]}")
     if s.get("unit_check") is not None:
         uc = s["unit_check"]
@@ -379,6 +452,7 @@ def main(argv=None):
     ap.add_argument("--unit-dir", help="可选单元目录（含 unit.json）；存在时一并执行来源家族与 SHA-256 校验")
     ap.add_argument("--fail-on-stutter", action="store_true", help="检出运动段周期性重复帧卡顿（如 24→30fps 硬复制）时返回非零退出码")
     ap.add_argument("--max-dup-ratio", type=float, default=0.08, help="运动窗允许的最大重复帧占比（默认 0.08）")
+    ap.add_argument("--preview-sec", type=float, default=2.2, help="播放器默认静止预览秒数（如 #t=2.2），一并打入 bookends_sheet.jpg 高清复核")
     ap.add_argument("--json", action="store_true", help="标准输出打印 summary.json")
     args = ap.parse_args(argv)
 
@@ -460,6 +534,13 @@ def main(argv=None):
             unit_check = {"ok": False, "checked_clips": 0, "errors": [{"code": "unit_load_failed", "message": str(exc)}], "warnings": []}
 
     dur_s = float(report["info"].get("duration") or 0.0) or None
+    first_beat = next((b for b in (plan["beats"] if plan else []) if b > 0.25), None)
+    bookends_sheet = export_bookends_preview_sheet(
+        video, out, duration_s=float(dur_s or 0.0), preview_sec=float(args.preview_sec), first_beat_s=first_beat
+    )
+    sheets_map = dict(report.get("sheets", {}))
+    if bookends_sheet:
+        sheets_map["bookends"] = bookends_sheet
     cadence = measure_cadence_stutter(video, duration_s=dur_s, max_dup_ratio=args.max_dup_ratio, timeline_raw=timeline_raw)
     cadence_ok = (not args.fail_on_stutter) or (not cadence.get("stutter_detected"))
 
@@ -484,7 +565,7 @@ def main(argv=None):
                      "ok": ok, "reasons": reasons, "notices": notices},
         "frozen": frozen, "cuts": cuts,
         "cadence": cadence,
-        "sheets": report.get("sheets", {}),
+        "sheets": sheets_map,
         "report_md": str(out / "report.md"), "report_json": str(rj),
     }
     if unit_check is not None:

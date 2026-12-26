@@ -94,6 +94,100 @@ def render_card_png(spec: dict[str, Any], out_png: Path, *, canvas_w: int = 1920
     return out_png, pos[0], pos[1]
 
 
+def _probe_baked_overlay_tag(video: Path) -> bool:
+    """Return True if container metadata indicates sparse/title overlays were already baked into `video`."""
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format_tags=sansheng_overlays_baked", "-of", "json", str(video)],
+        capture_output=True, text=True, timeout=15,
+    )
+    if proc.returncode != 0:
+        return False
+    try:
+        tags = ((json.loads(proc.stdout or "{}").get("format") or {}).get("tags") or {})
+    except json.JSONDecodeError:
+        return False
+    val = str(tags.get("sansheng_overlays_baked") or tags.get("SANSHENG_OVERLAYS_BAKED") or "").strip().lower()
+    return val in {"1", "true", "yes"}
+
+
+def _estimate_overlay_box(spec: dict[str, Any], *, canvas_w: int = 1920, canvas_h: int = 1080) -> tuple[float, float, float, float] | None:
+    """Resolve approximate `(x1, y1, x2, y2)` pixel box on `(canvas_w, canvas_h)` for collision checks."""
+    if spec.get("allow_overlap") is True:
+        return None
+    raw_box = spec.get("box")
+    if isinstance(raw_box, (list, tuple)) and len(raw_box) == 4:
+        try:
+            bx, by, bw, bh = (float(raw_box[0]), float(raw_box[1]), float(raw_box[2]), float(raw_box[3]))
+            if bw > 0 and bh > 0:
+                return (bx, by, bx + bw, by + bh)
+        except (TypeError, ValueError):
+            pass
+    if spec.get("alpha_video"):
+        try:
+            ax = float(spec.get("x", 0))
+            ay = float(spec.get("y", 0))
+            aw = float(spec.get("w", canvas_w))
+            ah = float(spec.get("h", canvas_h))
+            if aw > 0 and ah > 0:
+                return (ax, ay, ax + aw, ay + ah)
+        except (TypeError, ValueError):
+            return None
+        return None
+
+    template = str(spec.get("template") or "corner_citation")
+    props = spec.get("props") if isinstance(spec.get("props"), dict) else {}
+    text = str(props.get("text") or spec.get("text") or "").strip()
+    if not text:
+        return None
+    if template == "corner_citation":
+        h = max(34.0, canvas_h * 0.036)
+        w = min(canvas_w * 0.55, max(120.0, len(text) * (canvas_h * 0.020) + 32.0))
+        return (canvas_w - w - 28.0, 24.0, canvas_w - 28.0, 24.0 + h)
+    if template == "chapter_card":
+        h = max(64.0, canvas_h * 0.082)
+        w = min(canvas_w * 0.65, max(180.0, len(text) * (canvas_h * 0.032) + 64.0))
+        return (48.0, canvas_h - h - 120.0, 48.0 + w, canvas_h - 120.0)
+    h = max(48.0, canvas_h * 0.052)
+    w = min(canvas_w * 0.65, max(150.0, len(text) * (canvas_h * 0.028) + 48.0))
+    cx = (canvas_w - w) / 2.0
+    return (cx, canvas_h - h - 140.0, cx + w, canvas_h - 140.0)
+
+
+def detect_overlay_collisions(
+    overlays: list[dict[str, Any]], *, canvas_w: int = 1920, canvas_h: int = 1080
+) -> list[str]:
+    """Detect simultaneous overlay tracks that collide spatially on the same region (causing double-overlay ghosting)."""
+    items: list[tuple[int, float, float, tuple[float, float, float, float]]] = []
+    for idx, ov in enumerate(overlays or []):
+        if not isinstance(ov, dict) or ov.get("allow_overlap") is True:
+            continue
+        t0 = float(ov.get("timeline_start", 0.0))
+        t1 = float(ov.get("timeline_end", 0.0))
+        spec = ov.get("spec") if isinstance(ov.get("spec"), dict) else ov
+        box = _estimate_overlay_box(spec, canvas_w=canvas_w, canvas_h=canvas_h)
+        if box is not None and t1 > t0:
+            items.append((idx, t0, t1, box))
+
+    collisions: list[str] = []
+    for i in range(len(items)):
+        i_idx, a0, a1, (ax1, ay1, ax2, ay2) = items[i]
+        for j in range(i + 1, len(items)):
+            j_idx, b0, b1, (bx1, by1, bx2, by2) = items[j]
+            if min(a1, b1) - max(a0, b0) <= 0.02:
+                continue
+            ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+            ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+            if ix2 > ix1 and iy2 > iy1:
+                inter = (ix2 - ix1) * (iy2 - iy1)
+                min_area = max(1.0, min((ax2 - ax1) * (ay2 - ay1), (bx2 - bx1) * (by2 - by1)))
+                if inter / min_area > 0.10:
+                    collisions.append(
+                        f"overlay #{i_idx} [{a0:.2f}-{a1:.2f}s] collides with overlay #{j_idx} [{b0:.2f}-{b1:.2f}s] "
+                        f"(box overlap {inter / min_area:.0%})"
+                    )
+    return collisions
+
+
 def apply_sparse_overlays(
     base_video: Path,
     overlays: list[dict[str, Any]],
@@ -102,6 +196,8 @@ def apply_sparse_overlays(
     width: int = 1920,
     height: int = 1080,
     hw_encode: bool = False,
+    allow_reoverlay: bool = False,
+    allow_box_overlap: bool = False,
 ) -> dict[str, Any]:
     """Composite one or more timed overlays onto base_video in a single FFmpeg pass."""
     base_video = Path(base_video).resolve()
@@ -110,6 +206,15 @@ def apply_sparse_overlays(
         raise FileNotFoundError(f"Base video not found: {base_video}")
     if not overlays:
         raise ValueError("overlays list cannot be empty")
+    if not allow_reoverlay and _probe_baked_overlay_tag(base_video):
+        raise ValueError(
+            f"DOUBLE_OVERLAY_ON_BAKED_MASTER: base video '{base_video.name}' already carries baked overlays "
+            "(sansheng_overlays_baked=1); pass clean raw media or set allow_reoverlay=True explicitly"
+        )
+    if not allow_box_overlap:
+        cols = detect_overlay_collisions(overlays, canvas_w=width, canvas_h=height)
+        if cols:
+            raise ValueError("OVERLAY_TRACK_COLLISION: " + "; ".join(cols))
     output.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as tmpd:
@@ -155,7 +260,12 @@ def apply_sparse_overlays(
         cmd.extend(["-c:v", vcodec])
         if not hw_encode:
             cmd.extend(["-preset", "medium", "-crf", "19"])
-        cmd.extend(["-c:a", "copy", "-movflags", "+faststart", str(output)])
+        cmd.extend([
+            "-c:a", "copy",
+            "-metadata", "sansheng_overlays_baked=1",
+            "-movflags", "+use_metadata_tags+faststart",
+            str(output),
+        ])
 
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         if proc.returncode != 0 or not output.is_file():

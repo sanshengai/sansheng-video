@@ -353,12 +353,90 @@ def check_script_alignment(timeline):
     return out
 
 
+def check_text_overlaps(timeline):
+    """检查同时间段内是否存在两处屏幕文字包围盒重叠（box 交叠 >10%）或同一文案被重复叠绘（重影隐患）。"""
+    if not isinstance(timeline, dict):
+        return []
+    out = []
+    entries = []  # (scope, target_id, start, end, text_norm, box_or_none, allow_dup)
+
+    raw_texts = timeline.get('texts') or []
+    if isinstance(raw_texts, list):
+        for idx, item in enumerate(raw_texts, 1):
+            if not isinstance(item, dict) or item.get('allow_overlap') is True:
+                continue
+            s = _num(item.get('from') if item.get('from') is not None else item.get('start'))
+            e = _num(item.get('to') if item.get('to') is not None else item.get('end'))
+            if s is None or e is None or e <= s:
+                continue
+            tid = str(item.get('id') or f'text{idx}')
+            txt = str(item.get('text') or '').strip()
+            box = item.get('box')
+            b_tuple = None
+            if isinstance(box, (list, tuple)) and len(box) == 4 and all(_num(v) is not None for v in box):
+                bx, by, bw, bh = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+                if bw > 0 and bh > 0:
+                    b_tuple = (bx, by, bx + bw, by + bh)
+            entries.append(('global', tid, s, e, txt, b_tuple, bool(item.get('allow_duplicate'))))
+
+    for shot in timeline.get('shots') or []:
+        if not isinstance(shot, dict):
+            continue
+        sid = str(shot.get('id', '?'))
+        for idx, r in enumerate(shot.get('reads') or [], 1):
+            if not isinstance(r, dict) or r.get('allow_overlap') is True:
+                continue
+            s, e = _num(r.get('start')), _num(r.get('end'))
+            if s is None or e is None or e <= s:
+                continue
+            tid = f'{sid}.read{idx}'
+            txt = str(r.get('text') or '').strip()
+            box = r.get('box')
+            b_tuple = None
+            if isinstance(box, (list, tuple)) and len(box) == 4 and all(_num(v) is not None for v in box):
+                bx, by, bw, bh = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+                if bw > 0 and bh > 0:
+                    b_tuple = (bx, by, bx + bw, by + bh)
+            entries.append((f'shot:{sid}', tid, s, e, txt, b_tuple, bool(r.get('allow_duplicate'))))
+
+    for i in range(len(entries)):
+        sc1, id1, s1, e1, t1, b1, dup1 = entries[i]
+        for j in range(i + 1, len(entries)):
+            sc2, id2, s2, e2, t2, b2, dup2 = entries[j]
+            ov_start = max(s1, s2)
+            if min(e1, e2) - ov_start <= 0.02:
+                continue
+            if b1 is not None and b2 is not None:
+                ix1, iy1 = max(b1[0], b2[0]), max(b1[1], b2[1])
+                ix2, iy2 = min(b1[2], b2[2]), min(b1[3], b2[3])
+                if ix2 > ix1 and iy2 > iy1:
+                    inter = (ix2 - ix1) * (iy2 - iy1)
+                    min_area = max(1.0, min((b1[2] - b1[0]) * (b1[3] - b1[1]), (b2[2] - b2[0]) * (b2[3] - b2[1])))
+                    if inter / min_area > 0.10:
+                        out.append(_notice(
+                            ov_start, f'{id1}+{id2}', '文字重叠',
+                            f'屏幕文字「{t1[:18] or id1}」与「{t2[:18] or id2}」在同一时段区域重叠（{inter / min_area:.0%}），易造成重影或压字。',
+                        ))
+                        continue
+            if sc1 == sc2 and t1 and t1 == t2 and not (dup1 or dup2):
+                out.append(_notice(
+                    ov_start, f'{id1}+{id2}', '文字重叠',
+                    f'同一文字「{t1[:20]}」在同一时段被重复渲染两次，易产生叠字重影。',
+                ))
+    return out
+
+
 def run(timeline, brief_text=None, audience=None, limits=None, film=None):
     aud, src = pick_audience(audience, brief_text)
     events = timeline.get('events') if isinstance(timeline, dict) else None
     shots = timeline.get('shots') if isinstance(timeline, dict) else None
     canvas = timeline.get('canvas') if isinstance(timeline, dict) else None
-    notices = check_captions(events, aud, limits) + check_reads(shots, canvas) + check_script_alignment(timeline)
+    notices = (
+        check_captions(events, aud, limits)
+        + check_reads(shots, canvas)
+        + check_script_alignment(timeline)
+        + check_text_overlaps(timeline)
+    )
     if brief_text is not None:
         notices += check_terms(parse_terms(section(brief_text, '术语'), film), events, shots)
     notices.sort(key=lambda n: (n['at'] is None, n['at'] or 0))
@@ -410,7 +488,7 @@ def main(argv=None):
             at = '--' if n['at'] is None else f"{n['at']:.2f}s"
             print(f"[{at}] {n['target']} {n['kind']}：{n['message']}")
         print(f"共 {res['count']} 条提示（提示级，不拦截）。")
-    if a.strict_alignment and any(n['kind'] in ('高亮子串', '句引用', '卡片溢出', '安全区') for n in res['notices']):
+    if a.strict_alignment and any(n['kind'] in ('高亮子串', '句引用', '卡片溢出', '安全区', '文字重叠') for n in res['notices']):
         return 1
     return 0
 
