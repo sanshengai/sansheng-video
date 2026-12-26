@@ -43,7 +43,6 @@
 from __future__ import annotations
 
 import argparse
-import export_web_delivery as delivery
 import json
 import re
 import shutil
@@ -51,6 +50,11 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import List, Optional
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import export_web_delivery as delivery  # noqa: E402
 
 
 # ---- 平台 → 集成响度 (LUFS) 映射 ----

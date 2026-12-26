@@ -17,7 +17,9 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from lint_video_prompt import CAM_MOVE_RE, lint_shot_prompt, strip_negated_clauses
+from lint_video_prompt import (
+    CAM_MOVE_RE, lint_shot_prompt, shot_changes_light, strip_negated_clauses, strip_producer_directives,
+)
 import unitctl
 
 SHOT_FIELDS = ("id", "segment", "first_frame", "action", "camera", "ambient", "end_state",
@@ -47,6 +49,21 @@ SILENT_ONLY_PROFILES = frozenset({
     "muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous", "muse-t2v", "omni-ref", "openweights-i2v", "openweights-h3",
 })
 _GROK_SLOW_RE = re.compile(r"\bslow(?:ly|er|est|ing)?\b", re.I)
+# Cuts that must land while something is still moving: a default "hold still" tail would fight them.
+MOVING_CUT_TAILS = {
+    "action_match": "the motion is still in progress on the final frame, with no pause or settling",
+    "direction_match": "the same directional movement continues through the final frame",
+    "whip_pan": "the camera is still whipping sideways on the final frame",
+    "foreground_wipe": "the foreground element covers the whole frame at the end",
+    "push_to_black": "the dark surface fills the whole frame at the end",
+    "flash_white": "the light source blooms to soft white at the end",
+    "portal_push": "the camera arrives inside the space beyond the opening",
+    "enter_picture": "the camera arrives inside the picture's world",
+    "flf2v_morph": "the transformation completes on the final frame",
+    "time_lapse": "the change completes on the final frame",
+}
+DEFAULT_HOLD_TAIL = "holds the exact end pose and framing without new movement"
+ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
 STYLE_KEYFRAME_ORDER = ("anchor", "light", "color", "texture", "composition", "mood")
 STYLE_VIDEO_ORDER = ("anchor", "light", "color", "texture", "motion", "mood")
 
@@ -246,6 +263,14 @@ def load(path, profile="legacy"):
         for name in shot.get("refs", []):
             if name not in locks.get("refs", {}):
                 raise ValueError(f"{shot['id']} 引用了未定义的参考图：{name}")
+            entry = locks["refs"][name]
+            need = ("use",) if muse else ("file", "use")
+            lost = [k for k in need if not isinstance(entry, dict) or not str(entry.get(k) or "").strip()]
+            if lost:
+                raise ValueError(
+                    f"{shot['id']} 的参考图 {name} 缺少 {'、'.join(lost)}："
+                    f"请在 locks.refs.{name} 里写明 file（图片路径）和 use（这张图管什么）"
+                )
     return data
 
 
@@ -272,17 +297,54 @@ def cast_line(shot, locks):
             f"Exactly {total} {word.lower()} in frame: {who}.")
 
 
+def _default_tail(shot):
+    """Closing clause for shots without end_state; never freeze a shot that is meant to cut in motion."""
+    intent = str(shot.get("transition_intent") or "").strip().lower()
+    return MOVING_CUT_TAILS.get(intent, DEFAULT_HOLD_TAIL)
+
+
+def _scene_lock(shot, *, exact_composition=False):
+    """Continuity lock that stays silent about light when the shot itself asks for a light change."""
+    if shot_changes_light(shot):
+        if exact_composition:
+            return "keep exact composition while only the light changes as described"
+        return "keep scene and subjects consistent while the light changes as described"
+    return "keep exact composition and lighting" if exact_composition else "keep scene, subjects and lighting consistent"
+
+
+def _ref_sentences(names, refs):
+    """Point at each attached image by upload order in plain language (Google asks for prose, not tags)."""
+    out = []
+    for i, name in enumerate(names):
+        order = ORDINALS[i] if i < len(ORDINALS) else f"number {i + 1}"
+        out.append(f"take {refs[name]['use'].strip().rstrip('.')} from the {order} reference image")
+    text = "; ".join(out)
+    return text[:1].upper() + text[1:] + "."
+
+
+def _legacy_muse_seconds(shot):
+    """Clip length for tables without a `muse` object; no usable `seconds` keeps the original 10 s template."""
+    sec = shot.get("seconds")
+    if type(sec) not in (int, float) or not sec > 0:
+        return 10
+    return min(30, max(4, sec))
+
+
+def _t(value):
+    return f"{round(value, 1):g}"
+
+
 def _format_action_windows(shot):
     act = shot.get("action") or ""
     end_state = (shot.get("end_state") or "").strip().rstrip(".")
     if isinstance(act, str):
         main = act.strip().rstrip(".")
-        tail = end_state or "holds the exact end pose and framing without new movement"
+        tail = end_state or _default_tail(shot)
         return main, tail
     parts = [str(x).strip().rstrip(".") for x in act if str(x).strip()]
     if len(parts) == 1:
         main = parts[0]
-        tail = end_state or "holds the exact end pose and framing without new movement"
+        tail = end_state or _default_tail(shot)
     elif len(parts) == 2:
         main, tail = parts[0], end_state or parts[1]
     else:
@@ -351,15 +413,15 @@ def _flow_audio_line(shot):
     amb = (shot.get("ambience") or "quiet room tone").strip().rstrip(".")
     foley = (shot.get("foley") or "none").strip().rstrip(".")
     dialogue = (shot.get("dialogue") or "").strip()
-    parts = [amb]
-    if foley and foley.lower() != "none":
-        parts.append(foley)
+    parts = []
     if dialogue:
-        parts.append(f"Dialogue: {dialogue.rstrip('.')}")
-        parts.append("no background music")
-    else:
-        parts.append("no music, no speech, no human vocalizations")
-    return "Audio: " + "; ".join(parts) + "."
+        parts.append(f"Dialogue: {dialogue.rstrip('.')}.")
+    if foley and foley.lower() != "none":
+        parts.append(f"SFX: {foley}.")
+    if amb.lower() != "none":
+        parts.append(f"Ambient noise: {amb}.")
+    parts.append("No music." if dialogue else "No music, no speech, no human vocalizations.")
+    return "Audio: " + " ".join(parts)
 
 
 def _flow_guard_line(shot):
@@ -446,7 +508,11 @@ def _resolve_visual_policy_clauses(shot: dict, locks: dict, *, for_video: bool) 
 
 
 def compile_request(shot, locks, segments, style="default", profile="legacy"):
-    """Compile an IR shot into a model-ready prompt according to `profile`."""
+    """Compile an IR shot into a model-ready prompt, minus notes addressed to the producer."""
+    return strip_producer_directives(_compile_request(shot, locks, segments, style=style, profile=profile))
+
+
+def _compile_request(shot, locks, segments, style="default", profile="legacy"):
     if profile == "i2v-continuous":
         profile = "muse-i2v-continuous"
     muse = _muse_options(shot, profile)
@@ -490,9 +556,9 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
     if profile in ("muse-i2v-still", "muse-i2v-action", "muse-i2v-continuous"):
         cam_has_move = bool(CAM_MOVE_RE.search(strip_negated_clauses(shot.get("camera") or "")))
         if profile == "muse-i2v-continuous" or (profile == "muse-i2v-action" and cam_has_move):
-            lock_head = "Exact start image as frame 1, keep scene, subjects and lighting consistent"
+            lock_head = f"Exact start image as frame 1, {_scene_lock(shot)}"
         else:
-            lock_head = "Exact start image as frame 1, keep exact composition and lighting"
+            lock_head = f"Exact start image as frame 1, {_scene_lock(shot, exact_composition=True)}"
         lock_parts = [lock_head]
         if pos:
             lock_parts.append(pos)
@@ -503,20 +569,22 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
             "Ref Lock: " + "; ".join(lock_parts) + ".",
             f"Camera: {sentence(shot['camera'])}",
         ]
+        clip = _legacy_muse_seconds(shot)
         if muse:
             lines.append(_muse_timeline(shot, profile))
         elif profile == "muse-i2v-still":
-            lines.append("Timeline: 0-10s all figures hold exact start poses with subtle breathing only, mouths closed.")
+            lines.append(f"Timeline: 0-{_t(clip)}s all figures hold exact start poses with subtle breathing only, mouths closed.")
         elif profile == "muse-i2v-continuous":
             if shot.get("action"):
                 main, _ = _format_action_windows(shot)
-                lines.append(f"Timeline: 0-7s starting at frame 1, {main}, unfolding evenly through second 7.")
+                lines.append(f"Timeline: 0-{_t(clip * 0.7)}s starting at frame 1, {main}, unfolding evenly through second {_t(clip * 0.7)}.")
             else:
-                lines.append("Timeline: 0-10s keep the scene and subjects consistent as the camera moves steadily.")
+                lines.append(f"Timeline: 0-{_t(clip)}s keep the scene and subjects consistent as the camera moves steadily.")
         else:
             main, tail = _format_action_windows(shot)
-            lines.append(f"Timeline: 0-4s {main}; 4-10s {tail}.")
-        lines.append(f"Ambient: {sentence(shot['ambient'])} Nothing else moves.")
+            lines.append(f"Timeline: 0-{_t(clip * 0.4)}s {main}; {_t(clip * 0.4)}-{_t(clip)}s {tail}.")
+        only = "Apart from the described light change, nothing else moves." if shot_changes_light(shot) else "Nothing else moves."
+        lines.append(f"Ambient: {sentence(shot['ambient'])} {only}")
         lines.append(_guard_line(shot))
         lines.append(_audio_line(shot))
         return "\n".join(lines)
@@ -526,7 +594,8 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
             timeline = _muse_timeline(shot, profile)
         else:
             main, tail = _format_action_windows(shot)
-            timeline = f"Timeline: 0-4s {main}; 4-10s {tail}."
+            clip = _legacy_muse_seconds(shot)
+            timeline = f"Timeline: 0-{_t(clip * 0.4)}s {main}; {_t(clip * 0.4)}-{_t(clip)}s {tail}."
         style_txt = format_style(locks["style"][style], for_video=True)
         lines = [
             f"Shot & Style: {sentence(style_txt)} {sentence(locks['worlds'][world])}",
@@ -587,6 +656,9 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
                     use_txt = f" ({refs_dict[r]['use']})" if r in refs_dict and refs_dict[r].get("use") else ""
                     parts.append(f"<Picture {ord_idx}> = {r}{use_txt}")
                     ord_idx += 1
+                if end_frame:
+                    # Last, so the numbering of the start frame and references never shifts.
+                    parts.append(f"<Picture {ord_idx}> = end frame ({snapped_s:.2f} seconds)")
                 header = "Reference pictures: " + "; ".join(parts) + "."
             elif end_frame:
                 header = (
@@ -597,26 +669,33 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
             else:
                 header = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced."
 
-            desc_parts = [f"Camera: {sentence(shot['camera'])}"]
-            if depth_ref:
-                # Keep raw filesystem paths strictly in manifest metadata, never in model prompt prose.
-                desc_parts.append("Follow the supplied spatial control trajectory and timing.")
+            # Official H3 guide: [Shot 1] opens with overall style and initial composition, then motion.
+            desc_parts = []
+            style_txt = format_style((locks.get("style") or {}).get(style) or "", for_video=True)
+            if style_txt:
+                desc_parts.append(sentence(style_txt))
             if pos:
                 desc_parts.append(sentence(pos))
             if char_anchors:
                 desc_parts.append(sentence(char_anchors))
+            desc_parts.append(f"Camera: {sentence(shot['camera'])}")
+            if depth_ref:
+                # Keep raw filesystem paths strictly in manifest metadata, never in model prompt prose.
+                desc_parts.append("Follow the supplied spatial control trajectory and timing.")
             if shot.get("action"):
                 main, tail = _format_action_windows(shot)
                 desc_parts.append(f"{main}. {tail}.")
             else:
-                desc_parts.append("Continuous steady progression from <Picture 1> while subjects, clothing, and lighting remain consistent.")
+                stays = "subjects and clothing" if shot_changes_light(shot) else "subjects, clothing, and lighting"
+                desc_parts.append(f"Continuous steady progression from <Picture 1> while {stays} remain consistent.")
             if shot.get("ambient"):
                 desc_parts.append(sentence(shot["ambient"]))
             desc_parts.append(count_end)
             if not shot.get("multi_shot"):
                 desc_parts.append("Single continuous take, full-frame edge to edge, no borders, no text, no logos.")
 
-            sound_parts = [p for p in (shot.get("ambience"), shot.get("foley")) if p]
+            sound_parts = [p for p in (shot.get("ambience"), shot.get("foley")) 
+                           if str(p or "").strip().rstrip(".").lower() not in ("", "none", "n/a")]
             soundscape = "; ".join(str(p).strip().rstrip(".") for p in sound_parts) + "." if sound_parts else "Very quiet, subtle natural room tone only."
             music_spec = str(shot.get("music") or "").strip()
             if not music_spec or music_spec.lower() in ("none", "no", "n/a", "no music"):
@@ -631,7 +710,7 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
         lock_parts = ["Exact start image as frame 1"]
         if end_frame:
             lock_parts.append("end frame locked to target end keyframe")
-        lock_parts.append("keep scene, subjects and lighting consistent")
+        lock_parts.append(_scene_lock(shot))
         if pos:
             lock_parts.append(pos)
         if char_anchors:
@@ -654,11 +733,11 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
         return "\n".join(line for line in lines if line.strip())
 
     if profile == "flow-i2v":
-        end_frame = (shot.get("end_frame") or "").strip()
+        end_frame = (shot.get("end_frame") or shot.get("last_frame") or "").strip()
         lock_parts = ["Start frame locked as frame 1"]
         if end_frame:
-            lock_parts.append(f"end frame locked to {end_frame}")
-        lock_parts.append("keep scene, subjects and lighting consistent")
+            lock_parts.append("end frame locked as final frame")
+        lock_parts.append(_scene_lock(shot))
         if pos:
             lock_parts.append(pos)
         if char_anchors:
@@ -689,8 +768,7 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
             ent_tags = ", ".join(e if e.startswith("@") else f"@{e}" for e in entities)
             lines.append(f"Character Entity: {ent_tags}.")
         if shot.get("refs"):
-            lines.append("Image Refs: " + "; ".join(
-                f"{r} ({refs[r]['use']})" for r in shot["refs"]) + ".")
+            lines.append("Image Refs: " + _ref_sentences(shot["refs"], refs))
         if shot.get("first_frame"):
             lines.append(f"Scene: {sentence(shot['first_frame'])}")
         if char_anchors:
@@ -730,9 +808,10 @@ def compile_request(shot, locks, segments, style="default", profile="legacy"):
     if char_anchors:
         lines.append(f"CHARACTERS: {char_anchors}.")
     lines.append(f"CAMERA: {sentence(shot['camera'])}")
-    lines.append(f"ACTION: {main}. {tail}; hold expression and posture for ~1s after final word.")
-    lines.append(f"AMBIENT: {sentence(shot['ambient'])}")
     dialogue = (shot.get("dialogue") or "").strip()
+    after_line = "; hold expression and posture for ~1s after final word" if dialogue else ""
+    lines.append(f"ACTION: {main}. {tail}{after_line}.")
+    lines.append(f"AMBIENT: {sentence(shot['ambient'])}")
     amb = (shot.get("ambience") or "quiet room tone").strip().rstrip(".")
     foley = (shot.get("foley") or "none").strip().rstrip(".")
     audio_parts = [f"Ambience: {amb}"]
@@ -778,7 +857,7 @@ def shot_dict_for_lint(shot, locks, segments, style="default", profile="legacy")
             "locked_still", "architectural_lock", "shot_size", "framing", "size", "visual",
             "exposure_intent", "exposure_reason", "allow_dark", "dark_reason",
             "framing_reason", "closeup_reason", "scale_role", "hook_insert",
-            "transition_intent", "end_frame", "last_frame",
+            "transition_intent", "light_change", "end_frame", "last_frame",
         )
         if k in shot
     }
@@ -845,7 +924,10 @@ def main():
     ap.add_argument("--unit", help="单元目录（含 unit.json）；启用 Gate 1 全集一致性和能力校验，并在 --manifest-json 中写入绑定元数据")
     ap.add_argument("--manifest-json", help="可选输出后端中立的分发清单 JSON（含逐镜 resolved profile / backend_family / prompt / expected_output）")
     args = ap.parse_args()
-    data = load(args.table, profile=args.profile)
+    try:
+        data = load(args.table, profile=args.profile)
+    except ValueError as exc:
+        raise SystemExit(f"镜头表有误：{exc}") from exc
     locks, segments = data["locks"], data.get("segments", {})
     if args.style not in locks["style"]:
         raise SystemExit(f"未定义的风格变体：{args.style}")

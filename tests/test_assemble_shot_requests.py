@@ -402,7 +402,7 @@ def test_flow_profiles_compile_and_lint_clean_vs_violations():
         characters=[],
     )
     compiled_i2v = asr.compile_request(s_i2v, flow_locks, {"field": {"world": "field"}}, profile="flow-i2v")
-    assert "Start frame locked as frame 1; end frame locked to droplet_end.png" in compiled_i2v
+    assert "Start frame locked as frame 1; end frame locked as final frame" in compiled_i2v
     assert "Full-frame edge to edge" in compiled_i2v
     assert asr.lint_shot_prompt(
         asr.shot_dict_for_lint(s_i2v, flow_locks, {"field": {"world": "field"}}, profile="flow-i2v"),
@@ -436,8 +436,8 @@ def test_flow_profiles_compile_and_lint_clean_vs_violations():
     )
     compiled_r2v = asr.compile_request(s_r2v, flow_locks, {"field": {"world": "field"}}, profile="flow-r2v")
     assert "Character Entity: @Mina." in compiled_r2v
-    assert "Image Refs: room (environment geometry)." in compiled_r2v
-    assert "Dialogue: MINA says: Notice how the angle bends the beam" in compiled_r2v
+    assert "Image Refs: Take environment geometry from the first reference image." in compiled_r2v
+    assert "Dialogue: MINA says: Notice how the angle bends the beam. SFX: soft glass touch. Ambient noise: quiet indoor room tone. No music." in compiled_r2v
     assert asr.lint_shot_prompt(
         asr.shot_dict_for_lint(s_r2v, flow_locks, {"field": {"world": "field"}}, profile="flow-r2v"),
         mode="flow-r2v",

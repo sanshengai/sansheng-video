@@ -23,7 +23,7 @@
 | **一镜类**<br>不切也能换场景 | **9. 穿过窗户** (`portal_push`) | 镜头从屋外直线推向透明玻璃/门框/拱门，连续穿过直达屋内书桌/实验台 | **优先首尾帧 FLF2V**（屋外首帧+屋内尾帧）；单帧次选 | 宏观外景→实验台定场、建筑/文旅/产品空间代入 | 明确透明无强反光或敞开窗框，路径直线防畸变 |
 | **一镜类** | **10. 走进画里** (`enter_picture`) | 推近墙上画作/老照片/书页插图，画框扩出画面后画中世界动起来变成实景 | **优先 FLF2V**（画框首帧+无框实景尾帧） | 历史传记、书页蒸馏、**图解动画 ↔ AI 实景跨媒介衔接** | 极适合知识片桥接示意图与实景；单首帧易卡在画框边 |
 | **一镜类** | **11. 首尾帧变形** (`flf2v_morph`) | 首帧放初始态（种子/零件），尾帧放目标态（大树/整机），模型中间连续生长 | **必用 FLF2V**；两帧机位/地平线/主光完全锁齐 | 生物/地质宏观演化、产品组装迭代、创意片头钩子 | 无首尾帧能力禁硬跑；严谨数理因果仍交 SVG 图解 |
-| **一镜类** | **12. 时间流逝** (`time_lapse`) | 绝对固定机位（`locked-off tripod`），同构图从白昼→黑夜/四季/气象连续演变 | **优先 FLF2V**；首尾帧建筑轮廓像素级对齐 | 生态气候科普、城市变迁、历史长跨度、片尾余韵 | **严禁混写推拉摇移**；仅变天色/光影/环境状态 |
+| **一镜类** | **12. 时间流逝** (`time_lapse`) | 绝对固定机位（`locked-off camera`），同构图从白昼→黑夜/四季/气象连续演变 | **优先 FLF2V**；首尾帧建筑轮廓像素级对齐 | 生态气候科普、城市变迁、历史长跨度、片尾余韵 | **严禁混写推拉摇移**；仅变天色/光影/环境状态 |
 
 ## 三、分题材选型矩阵
 
@@ -50,6 +50,6 @@
 
 - **匹配类成对写锚点**：前镜尾 `End state: circular full moon holds centered at middle third of frame.` → 后镜首 `First frame: top-down ceramic coffee cup rim centered at the exact same middle-third circle; Action: gentle steam rises as camera settles.`
 - **遮挡 / 甩镜成对写方向与切点**：前镜尾 `Camera: smooth push then rapid whip-pan right with strong horizontal motion blur in final 0.4s.` → 后镜首 `Camera: enters from rightward horizontal motion blur and decelerates to a crisp hold on the sunlit courtyard.`
-- **首尾帧一镜类锁几何**：`Start frame locked as frame 1, end frame locked as final frame; locked-off tripod, zero camera movement; daylight smoothly transitions to warm dusk as street lamps ignite one by one.`
+- **首尾帧一镜类锁几何**：`Start frame locked as frame 1, end frame locked as final frame; locked-off camera, zero camera movement; daylight smoothly transitions to warm dusk as street lamps ignite one by one.`
 
-`lint_video_prompt.py` 与 `assemble_shot_requests.py --lint` 自动校验 `transition_intent`：`push_to_black` 放行亮底检查（仍需主体可读）、拦截 `time_lapse` 混写运镜与 `whip_pan` 混写固定机位、预警相邻双强动感转场堆叠及缺 `end_frame` 的 `flf2v_morph` / `time_lapse`。
+`lint_video_prompt.py` 与 `assemble_shot_requests.py --lint` 自动校验 `transition_intent`：`push_to_black` 放行亮底检查（仍需主体可读）、拦截 `time_lapse` 混写运镜与 `whip_pan` 混写固定机位、预警 `action_match` 写成停稳收尾、相邻双强动感转场堆叠及缺 `end_frame` 的 `flf2v_morph` / `time_lapse`。

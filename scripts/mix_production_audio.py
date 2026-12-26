@@ -9,7 +9,6 @@ modifying its original receipt or claiming that another visual render occurred.
 from __future__ import annotations
 
 import argparse
-import export_web_delivery as delivery
 import hashlib
 import json
 import math
@@ -19,6 +18,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import export_web_delivery as delivery  # noqa: E402
 
 QUIET_BGM_REL_THRESHOLD_DB = -28.0
 

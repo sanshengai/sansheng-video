@@ -262,6 +262,60 @@ def strip_negated_clauses(text: str) -> str:
     return _NEG_FRAG.sub(" ", text)
 
 
+# Notes to whoever submits the job. Matched only at the start of a clause, so narrative such as
+# "the turbine generates once" or "she does not retry the latch" stays untouched.
+_PRODUCER_NOTE = (
+    r"(?:(?:please\s+)?(?:generate|render|submit)\s+(?:this\s+|it\s+)?(?:only\s+once|once(?:\s+only)?)"
+    r"|do\s+not\s+(?:retry|regenerate|resubmit|re-?roll)(?:\s+(?:this|it|on\s+failure))?"
+    r"|(?:generate|render|submit)\s+(?:only\s+)?(?:one|1|a\s+single)\s+(?:output|variation|version)s?(?:\s+only)?"
+    r"|(?:请)?(?:只|仅)(?:生成|提交|出)一(?:次|条|版)|不要(?:重试|重复提交|重新生成))"
+    r"(?=\s*(?:[.;,!。；，]|$))"
+)
+PRODUCER_DIRECTIVE_RE = re.compile(rf"(?:^|(?<=[.;,!\n。；，])|(?<=Guard:))[ \t]*{_PRODUCER_NOTE}", re.I | re.M)
+_PRODUCER_CLAUSE_RE = re.compile(rf"(?:^|(?<=[.;,!\n。；，])|(?<=Guard:))[ \t]*{_PRODUCER_NOTE}[ \t]*[.;,!。；，]?", re.I | re.M)
+
+
+def strip_producer_directives(text: str) -> str:
+    """Drop notes such as 'Generate once only.' that are addressed to the operator, not the model."""
+    if not text or not PRODUCER_DIRECTIVE_RE.search(text):
+        return text
+    out = _PRODUCER_CLAUSE_RE.sub("", text)
+    return re.sub(r"[;,][ \t]*(?=\n|$)", ".", out).strip(" ")
+
+
+SETTLED_END_RE = re.compile(
+    r"\b(?:holds?\s+(?:the\s+)?(?:exact\s+)?(?:end\s+)?(?:pose|still|position)|comes?\s+to\s+rest|settles?|freezes?|stops?\s+completely)\b", re.I,
+)
+LIGHT_CHANGE_INTENTS = frozenset({"time_lapse", "flash_white", "push_to_black"})
+_LIGHT_NOUN = r"(?:day\s?light|sun\s?light|moonlight|light(?:ing)?|sky|sun|afternoon|morning|day|night|dusk|dawn|twilight)"
+LIGHT_CHANGE_RE = re.compile(
+    rf"\b{_LIGHT_NOUN}\s+(?:\w+ly\s+)?(?:shifts?|fades?|turns?|changes?|transitions?|gives?\s+way|dims?|deepens?|melts?)"
+    r"\s+(?:\w+ly\s+)?(?:from\s+[^.;]{1,40}?\s+)?(?:in)?to\s+(?:\w+\s+){0,2}"
+    r"(?:dusk|night|dark(?:ness)?|dawn|day(?:light)?|twilight|sunset|sunrise|evening|morning|noon|blue|gold|amber)\b"
+    r"|\bfrom\s+(?:day(?:light)?|dawn|dusk|night|noon|morning|sunrise)\s+(?:in)?to\s+(?:day(?:light)?|dawn|dusk|night|noon|evening|sunset)\b",
+    re.I,
+)
+LIGHTING_LOCK_RE = re.compile(
+    r"\b(?:keep|preserve|maintain)\b[^.;\n]{0,60}\blight(?:ing)?\b[^.;\n]{0,20}\b(?:consistent|unchanged|identical|the\s+same|constant)\b"
+    r"|\bkeep\s+exact\s+composition\s+and\s+lighting\b"
+    r"|\blight(?:ing)?\s+(?:stays?|remains?)\s+(?:consistent|unchanged|constant|the\s+same)\b",
+    re.I,
+)
+
+
+def shot_changes_light(shot: dict) -> bool:
+    """True when the shot itself asks for a light change. `light_change` overrides the inference."""
+    flag = shot.get("light_change")
+    if isinstance(flag, bool):
+        return flag
+    if str(shot.get("transition_intent") or "").strip().lower() in LIGHT_CHANGE_INTENTS:
+        return True
+    muse = shot.get("muse") if isinstance(shot.get("muse"), dict) else {}
+    beats = " ; ".join(str(b.get("action") or "") for b in (muse.get("beats") or []) if isinstance(b, dict))
+    story = " ; ".join(p for p in (_field(shot, "action", "timeline"), _field(shot, "end_state"), beats) if p)
+    return bool(LIGHT_CHANGE_RE.search(strip_negated_clauses(story)))
+
+
 def _field(shot: dict, *names: str) -> str:
     for name in names:
         val = shot.get(name)
@@ -956,7 +1010,7 @@ def lint_shot_prompt(
             findings.append({
                 "code": "timelapse_camera_movement",
                 "severity": "error",
-                "message": "transition_intent='time_lapse' requires a locked-off tripod; remove camera pan/tilt/dolly/orbit movement.",
+                "message": "transition_intent='time_lapse' requires a locked-off camera; remove camera pan/tilt/dolly/orbit movement.",
             })
     elif t_intent == "whip_pan":
         wp_scope = strip_negated_clauses(" ".join(p for p in (camera, action, raw_prompt) if p) or combined)
@@ -966,6 +1020,36 @@ def lint_shot_prompt(
                 "severity": "error",
                 "message": "transition_intent='whip_pan' conflicts with locked-off/static camera wording.",
             })
+
+    # 2c. The shot asks for a light change while the prompt also pins the light
+    if shot_changes_light(shot) or (not action and LIGHT_CHANGE_RE.search(strip_negated_clauses(combined))):
+        m = LIGHTING_LOCK_RE.search(combined)
+        if m:
+            findings.append({
+                "code": "light_change_vs_lock",
+                "severity": "error",
+                "message": f"Shot changes the light but the prompt also says '{m.group(0)}'; lock scene and subjects only.",
+            })
+
+    # 2d. An action match has to be cut mid-motion, so a settled ending defeats it
+    if t_intent == "action_match":
+        m = SETTLED_END_RE.search(strip_negated_clauses(f"{action} ; {_field(shot, 'end_state')}"))
+        if m:
+            findings.append({
+                "code": "action_match_settled_end",
+                "severity": "warning",
+                "message": f"transition_intent='action_match' cuts mid-motion, but the ending says '{m.group(0)}'.",
+            })
+
+    # 2e. Operator notes leaking into the prompt
+    note_scope = [raw_prompt] if raw_prompt else [start, light, camera, action, ambient, guard, audio, voice]
+    m = next((hit for hit in map(PRODUCER_DIRECTIVE_RE.search, note_scope) if hit), None)
+    if m:
+        findings.append({
+            "code": "producer_directive_leak",
+            "severity": "error",
+            "message": f"'{m.group(0).strip()}' is a note to the operator, not something to show; move it out of the prompt.",
+        })
 
     # 3. Indoor vs outdoor vocabulary bleed (do NOT strip negations: "no villages or huts" causes pink-elephant bleed)
     indoor_flag = shot.get("indoor")

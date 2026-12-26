@@ -49,7 +49,7 @@ python3 scripts/assemble_shot_requests.py "$d/shots.json" --unit "$d" --lint \
 cat "$d/dispatch.json"
 ```
 
-- **时长**　`seconds` 是剪辑需求，可省或填不超过请求时长的正数。显式启用 `muse` 后，`requested_seconds` 和 `audio` 必填。省略整个对象沿用旧模板。
+- **时长**　`seconds` 是剪辑需求，可省或填不超过请求时长的正数。显式启用 `muse` 后，`requested_seconds` 和 `audio` 必填。省略整个对象时沿用旧模板，时间段按 `seconds` 等比缩放。
 - **动作**　`beats` 可省。填写时从 0 连续覆盖到请求末秒，允许小数边界，每段写 `action`，按需补 `sound`。分段取代顶层 `action` 和 `end_state`，检查运镜文案里是否还留着旧时间。无分段时，文生视频和动作镜用顶层 `action` 写动作顺序。
 - **声音**　顶层 `ambient` 写画面里的环境运动，`ambience` 写环境底声。`audio` 选 `ambient` 请求现场声与拟音，选 `mute` 请求全程静音并省去分段声音。此编译路径不接原生对白。多镜混音时按[声音分层](ai-video.md)处理连续环境底。
 

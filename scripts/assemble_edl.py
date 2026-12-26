@@ -30,7 +30,6 @@
 from __future__ import annotations
 
 import argparse
-import export_web_delivery as delivery
 import json
 import math
 from fractions import Fraction
@@ -40,6 +39,11 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Optional
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import export_web_delivery as delivery  # noqa: E402
 
 # ----- 旧 external 模式的兼容默认 -------------------------------------------------
 TARGET_WIDTH = 1080         # 9:16 竖屏标准短边（抖音/视频号/小红书竖版基准宽）

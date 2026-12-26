@@ -8,12 +8,17 @@ their active `[start_s, end_s]` intervals — avoiding full-video browser re-ren
 from __future__ import annotations
 
 import argparse
-import export_web_delivery as delivery
 import json
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 from typing import Any
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import export_web_delivery as delivery  # noqa: E402
 
 
 def _load_font(size: int):

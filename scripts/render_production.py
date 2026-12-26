@@ -14,8 +14,13 @@ import platform
 import shutil
 import subprocess
 import tempfile
+import sys
 
-import export_web_delivery as delivery
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import export_web_delivery as delivery  # noqa: E402
+
 
 from runtime_support import locate_renderer, managed_command, verify_clip
 from production_timeline import check, digest, encoded

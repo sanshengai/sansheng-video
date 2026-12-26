@@ -7,7 +7,7 @@
 1. **首帧静图承担全部静态决定**：光（方向/色温）、色（主色/对比）、质（材质肌理）、构（景别/视角/外貌服装/场景布局）先由生图产出并看图审定，不把外貌和布局押给视频模型盲抽。
 2. **视频提示词只写紧凑双层 Delta（推荐 ≤ 100–130 英文词，表达开放不堆禁用清单）**：
    - **画面层（Subject & Action / Scene & Light / Camera）**：锁定首帧可见主体与方位（多人镜按画面左/中/右 + 服装锁唯一说话人，对白镜标 `Only active speaker moves lips`），只给 1 个清晰运镜与 1 个从首帧姿态自然延续的物理可见变化；不堆砌多段世界观圣经、`CUTS TO:` 或冗长负面禁词，把自然细节与节奏张力交给模型。
-   - **声音层（Sound Layer）**：按需写正向 `SFX:`（具体材质动作拟音）、`Ambient noise:`（空间氛围）或冒号对白；多镜头成片需禁用逐镜背景音乐——闭源通用模板写 `No music`，支持结构化音画字段的开源模型（如 `openweights-h3`）优先使用 `overall_soundscape` + `non_diegetic_music: N/A`，避免负面词触发“粉红大象”偷配 BGM。
+   - **声音层（Sound Layer）**：按需写正向 `SFX:`（具体材质动作拟音）、`Ambient noise:`（空间氛围）或冒号对白，Flow 编译时统一放在 `Audio:` 行；多镜头成片需禁用逐镜背景音乐——闭源通用模板写 `No music`，支持结构化音画字段的开源模型（如 `openweights-h3`）优先使用 `overall_soundscape` + `non_diegetic_music: N/A`，避免负面词触发“粉红大象”偷配 BGM。
 
 ## 二、目录即记忆与单元级后端同源锁定
 

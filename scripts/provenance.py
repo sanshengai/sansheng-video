@@ -26,6 +26,10 @@ def read_skill_version(skill_root: Path) -> dict[str, Any]:
     md = skill_root / "SKILL.md"
     if md.is_file():
         txt = md.read_text(encoding="utf-8", errors="replace")[:2000]
+        # The folder may be a worktree or a renamed clone; the frontmatter name is the identity.
+        named = re.search(r"^name:\s*[\"']?([\w-]+)", txt, re.M)
+        if named:
+            info["name"] = named.group(1)
         m = re.search(r"^\s*version:\s*[\"']?([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.]+)?)[\"']?", txt, re.M)
         if m:
             info["version"] = m.group(1)
