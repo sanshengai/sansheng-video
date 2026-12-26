@@ -54,5 +54,6 @@ def test_wrong_shape_says_how_to_fix(tmp_path, change, hint):
 def test_structured_style_dict_remains_legal(tmp_path):
     data = handbook_table()
     data["locks"]["style"]["default"] = {"anchor": "Live-action", "light": "soft natural light"}
+    data["locks"]["worlds"]["empty_stub"] = {}
     result = compile_table(tmp_path, data)
     assert result.returncode == 0, result.stdout + result.stderr

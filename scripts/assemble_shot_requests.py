@@ -233,6 +233,8 @@ def check_table_shape(data):
             raise ValueError(f"locks.{key} 要写成“名字: 描述”，例如 {sample}")
     for key in ("worlds", "characters"):
         for name, val in (locks.get(key) or {}).items():
+            if val == {}:
+                continue
             if not isinstance(val, str):
                 raise ValueError(f"locks.{key}.{name} 要写成一句描述文字，不要再套一层对象")
     for idx, shot in enumerate(data["shots"], 1):
