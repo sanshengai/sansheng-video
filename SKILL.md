@@ -3,7 +3,7 @@ name: sansheng-video
 description: 制作或修改视频、按反馈改稿、确认模板后批量出片：混合媒介全自动生产（零 Key 历史档案/新闻实拍/真实老照片寻源 + AI 生成短片 + 代码/数理图解动画 + 稀疏透明叠加）、参考片复刻换品、真人口播与录屏剪辑、本地优先精简配乐音效库、封面与流媒体成片交付。仅拆解研究他人成片交分析类 Skill，纯静图交图像类 Skill。
 metadata:
   author: sanshengai
-  version: "4.10.0"
+  version: "5.0.0"
   compatibility: Python >=3.10, Node >=22, FFmpeg and HyperFrames 0.8.72; optional yt-dlp for editorial section sourcing, Playwright for browser checks, NumPy/Pillow for DSP audio/overlays/QA, ManimGX/KaTeX for hybrid STEM
 ---
 
