@@ -28,6 +28,12 @@
 
 先看完整样片，用自然语言说出修改意见。Agent 记录每次改动，支持撤销和重做。模板确认后，图解系列可按同一规则批量出片。内置 17 种画面组件，检查数据引用、字幕读速和横竖排版，重跑时复用核验过的成片。详见[系列制作与示例](references/series.md)。
 
+## 多镜 AI 片：前后镜对得上，改稿只动该动的
+
+看完一条片，记下人物、服装、道具的实际样子，后面对不上的镜头会列出来。改了设定后，对比新旧镜头表，分成要重做、先看一眼、不用动三组。生成前可把首帧拼成一张图整段看，并附预计积分。做法见[连续性手册](references/continuity.md)。
+
+单镜提示词可选用[镜头卡](references/shot-card.md)：写清谁、怎么动、动多少、结果如何，再按目标模型的结构翻译。这种写法还没做完实拍对比，默认仍是原来的写法。
+
 ## 30 秒离线试跑（零 API 密钥）
 
 [时间线示例](examples/timeline.json)、[EDL 示例](examples/edl.json) 与 [参考片复刻换品最小示例](examples/remake-minimal/README.md) 均为脱敏合成输入。无需任何密钥即可体验参考片槽位替换、提示词硬拦截与离线拉幕对照工作台：
@@ -104,6 +110,8 @@ python3 setup.py --check --runtime /path/to/project/node_modules/hyperframes --b
 Choose a [delivery profile](references/standards.md#视频交付档位) before rendering. The default assembly produces one checked MP4 for web, app and archive. Validate a pilot, then check each episode. Use `assemble_edl.py --profile master` for a high-bitrate editing master. Existing compliant files pass through unchanged.
 
 [Series production](references/series.md) supports reversible source edits for all three tracks. For explanatory animation, the Agent renders a complete sample, applies feedback and locks the confirmed template before batch rendering. Seventeen treatments share one timeline, with independent caption timing, attributed data, layout checks and resumable per-episode output.
+
+For multi-shot AI films, [continuity checks](references/continuity.md) compare later shots with what was actually generated, and turn a design change into three lists: redo, review and keep. The optional [shot card](references/shot-card.md) describes one shot once and compiles it for each model's documented structure. Side-by-side footage tests are still pending, so the classic prompt style remains the default.
 
 **`sansheng-video`** is a single-entry, hands-free Agent Skill for hybrid-media video production. It shares one integer-frame master timeline (`production_plan.json` -> `EDL JSON v2`) across online archival/editorial sourcing, AI video generation, code/STEM animation + sparse alpha overlays, and real media editing, enforcing deterministic end-state gates without micromanaging frontier LLMs:
 
