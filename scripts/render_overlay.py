@@ -274,6 +274,115 @@ def apply_sparse_overlays(
     return {"ok": True, "output": str(output), "overlays_applied": applied}
 
 
+def audit_imperative_draw_calls(
+    draw_records: list[dict[str, Any]],
+    *,
+    canvas_w: int = 1920,
+    canvas_h: int = 1080,
+    edge_margin_px: int = 16,
+    max_overlap_ratio: float = 0.10,
+) -> list[dict[str, Any]]:
+    """Deterministic layout gate for imperative Python/Pillow/Canvas frame renderers.
+
+    Each record in `draw_records` expects `{"text": str, "box": [x1, y1, x2, y2], "allow_overlap"?: bool}`.
+    Flags same-frame bounding-box overlaps (`TEXT_BOX_OVERLAP`), accidental loop duplicate draws at the
+    same position (`DUPLICATE_LOOP_DRAW`), and canvas edge clipping (`EDGE_MARGIN_CLIP`).
+    """
+    if not isinstance(draw_records, list):
+        raise ValueError("draw_records must be a list of draw dicts")
+    issues: list[dict[str, Any]] = []
+    valid: list[tuple[int, str, tuple[float, float, float, float], bool]] = []
+
+    for idx, rec in enumerate(draw_records):
+        if not isinstance(rec, dict):
+            continue
+        txt = str(rec.get("text") or "").strip()
+        raw_box = rec.get("box")
+        if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
+            continue
+        x1, y1, x2, y2 = (float(raw_box[0]), float(raw_box[1]), float(raw_box[2]), float(raw_box[3]))
+        if x2 <= x1 or y2 <= y1:
+            continue
+        if not rec.get("allow_edge_bleed"):
+            if x1 < edge_margin_px or y1 < edge_margin_px or x2 > canvas_w - edge_margin_px or y2 > canvas_h - edge_margin_px:
+                issues.append({
+                    "code": "EDGE_MARGIN_CLIP",
+                    "text": txt,
+                    "box": [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
+                    "message": f"Draw '{txt[:24]}' box {[round(x1), round(y1), round(x2), round(y2)]} violates {edge_margin_px}px edge margin on {canvas_w}x{canvas_h}.",
+                })
+        valid.append((idx, txt, (x1, y1, x2, y2), bool(rec.get("allow_overlap"))))
+
+    for i in range(len(valid)):
+        i_idx, t1, (ax1, ay1, ax2, ay2), allow1 = valid[i]
+        for j in range(i + 1, len(valid)):
+            j_idx, t2, (bx1, by1, bx2, by2), allow2 = valid[j]
+            if t1 and t1 == t2 and abs(ax1 - bx1) <= 2.0 and abs(ay1 - by1) <= 2.0:
+                issues.append({
+                    "code": "DUPLICATE_LOOP_DRAW",
+                    "text": t1,
+                    "message": f"Text '{t1[:24]}' drawn multiple times at identical coordinates ({round(ax1)}, {round(ay1)}) on the same frame (loop indentation bug).",
+                })
+                continue
+            if allow1 or allow2:
+                continue
+            ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+            ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+            if ix2 > ix1 and iy2 > iy1:
+                inter = (ix2 - ix1) * (iy2 - iy1)
+                min_area = max(1.0, min((ax2 - ax1) * (ay2 - ay1), (bx2 - bx1) * (by2 - by1)))
+                ratio = inter / min_area
+                if ratio > max_overlap_ratio:
+                    issues.append({
+                        "code": "TEXT_BOX_OVERLAP",
+                        "text": f"{t1} <-> {t2}",
+                        "overlap_ratio": round(ratio, 3),
+                        "message": f"Draw '{t1[:20]}' overlaps '{t2[:20]}' by {ratio:.1%} (> {max_overlap_ratio:.0%}).",
+                    })
+    return issues
+
+
+def audit_frame_renderer(
+    render_fn: Any,
+    *,
+    sample_progress: tuple[float, ...] = (0.25, 0.60, 0.90),
+    canvas_w: int = 1920,
+    canvas_h: int = 1080,
+    edge_margin_px: int = 16,
+    max_overlap_ratio: float = 0.10,
+) -> list[dict[str, Any]]:
+    """Invoke `render_fn(u, draw_recorder)` across `sample_progress` and verify zero draw collisions
+    AND zero in-place cache mutation (calling twice at the same `u` must produce byte-identical frames).
+    """
+    import hashlib as _hl
+
+    if not callable(render_fn):
+        raise ValueError("render_fn must be callable as render_fn(u, recorder_list)")
+    all_issues: list[dict[str, Any]] = []
+    for u in sample_progress:
+        rec1: list[dict[str, Any]] = []
+        frame1 = render_fn(float(u), rec1)
+        all_issues.extend(
+            {**iss, "u": u}
+            for iss in audit_imperative_draw_calls(
+                rec1, canvas_w=canvas_w, canvas_h=canvas_h,
+                edge_margin_px=edge_margin_px, max_overlap_ratio=max_overlap_ratio,
+            )
+        )
+        if frame1 is not None and hasattr(frame1, "tobytes"):
+            h1 = _hl.sha256(frame1.tobytes()).hexdigest()
+            rec2: list[dict[str, Any]] = []
+            frame2 = render_fn(float(u), rec2)
+            h2 = _hl.sha256(frame2.tobytes()).hexdigest()
+            if h1 != h2:
+                all_issues.append({
+                    "code": "CACHE_BUFFER_MUTATION",
+                    "u": u,
+                    "message": f"Consecutive renders at u={u} yielded different pixel hashes ({h1[:10]} != {h2[:10]}); check @lru_cache in-place buffer mutation.",
+                })
+    return all_issues
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("video", type=Path)

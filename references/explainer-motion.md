@@ -36,6 +36,4 @@ python3 scripts/explainer_kit.py lint-plan stage-plan.json --cues words.json
 node scripts/audit_svg_dom_layout.mjs --html index.html --sample-times auto --explainer-gates --check-html-text
 ```
 
-- **红线 1（双模 Seek 确定性）**：严禁 `requestAnimationFrame`、`setTimeout`、CSS `@keyframes infinite`、`Math.random` 或外网 CDN；所有连续演算（粒子、坐标轴重标定、解析弹簧相机、12fps 沸腾）统一用 `EX.bindClock()`（JS 属性 `setter` + `lazy: false`），确保在 HyperFrames 与 `tl.seek(t)` 静默审计下均 100% 同步求值；多拍复用元素的后续 `fromTo` 必设 `immediateRender: false`。
-- **红线 2（防缩放糊字与原点漂移）**：被虚拟摄像机 `scale()` 放大的容器**严禁设置 `will-change: transform`**（会触发 1× 位图缓存导致文字模糊）；同一 SVG `<g>` 不可连续切换不同 `svgOrigin`，多阶段变换必须用嵌套包装组。
-- **红线 3（字体预热与箭头时机）**：隐藏态字体须先 `document.fonts.load()` 并锁 `font-optical-sizing: none`；有向连线须在描边结束瞬间才挂 `marker-end`，杜绝箭头提前悬空。
+- **浏览器确定性与防糊字**：`EX.bindClock()` 双模 Seek 时钟、禁 `will-change: transform` 位图拉伸糊字与 `immediateRender: false` 铁律统一遵循 [code-animation.md](code-animation.md) 第二节（不重复维护）；隐藏态字体须先 `document.fonts.load()` 并锁 `font-optical-sizing: none`，同一 SVG `<g>` 多阶段变换用嵌套包装组防 `svgOrigin` 漂移，有向连线在描边结束瞬间才挂 `marker-end`。

@@ -2,6 +2,16 @@
 
 ## [未发布]
 
+将多镜拼接母片裁切防跨槽闪切、双轨口播注音替换词上屏泄漏检查与命令式代码绘帧包围盒/缓存污染钩子下沉至现有脚本，并合并路线 B 文档中的重复渲染约束，在增强确定性门禁的同时保持说明文档精简零膨胀；全部现有 CLI 参数向后兼容。
+
+**新增**
+- **多镜拼接合片固定槽位跨界拦截（`scripts/conform.py --slot-duration-s`）**：新增 `check_concat_slot_boundary()` 并在 `conform_clip()` / `conform_plan()`（支持 `fulfillment.concat_slot_s`）中执行确定性单槽位校验；当从固定时长拼接母片（如 `N x 10.0s` 批次导出合片）按区间裁切子镜头跨过槽位切点时直接阻断 `CONCAT_SLOT_BOUNDARY_CROSS`，杜绝为凑时长越界带入下一镜头首帧造成的末尾闪切（未声明槽位的常规单镜素材完全不受影响）。
+- **双轨口播 TTS 同音注音词上屏泄漏检查（`scripts/check_readability.py`）**：新增 `check_phonetic_leak()`，针对分离维护规范显示文本（`display_text` / `script_text`）与 TTS 发音引导文本（`say` / `tts_text` / `phonetic_text`）的时间线事件，自动提取仅用于引导多音字/古音破读的同音替换片段，一旦误入上屏 `caption` 即报 `注音词上屏`（`--strict-alignment` 下硬阻断；与原文共享的常规汉字零误报）。
+- **命令式代码绘帧包围盒碰撞与缓存写脏审计钩子（`scripts/render_overlay.py`）**：新增 `audit_imperative_draw_calls()` 与 `audit_frame_renderer()`，供 Python（Pillow / OpenCV / NumPy）逐帧图版渲染器在启动 FFmpeg 编码前采样关键进度点（默认 `u = 0.25 / 0.60 / 0.90`），一次性拦截同帧文字包围盒重叠（`TEXT_BOX_OVERLAP`）、循环缩进失误导致的同坐标重复叠绘（`DUPLICATE_LOOP_DRAW`）、画幅贴边（`EDGE_MARGIN_CLIP`）及 `@lru_cache` 底图原地修改残影（`CACHE_BUFFER_MUTATION`）。
+
+**改进**
+- **路线 B 说明去重收口（`references/code-animation.md`、`references/explainer-motion.md`）**：合并两份手册中关于双模 Seek 时钟与 `will-change: transform` 位图糊字的重复段落，统一归口单一真源。
+
 ## [4.9.0] -- 2026-12-26
 
 补齐叠加层二次烘焙防重影门禁、同帧屏幕文字重叠检查与片头片尾及播放器预览帧高清抽检表，在合成前拦住带字中间片二次叠字与同区轨道互压，并消除仅抽正片节拍漏检片头预览帧的盲区；既有 CLI 参数保持 100% 向后兼容。

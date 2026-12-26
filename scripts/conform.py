@@ -151,6 +151,43 @@ def build_conform_vf(
     return vf, False
 
 
+def check_concat_slot_boundary(
+    in_s: float | None,
+    out_s: float | None,
+    *,
+    slot_duration_s: float | None = None,
+    fps: float = 24.0,
+) -> dict[str, Any]:
+    """Verify a sub-clip trimmed from a fixed-slot concatenated reel (e.g. N x 10.0s Flow batch)
+    does not straddle a slot boundary and pull frames from the adjacent shot.
+    """
+    if slot_duration_s is None:
+        return {"safe": True, "code": "UNSLOTTED", "message": ""}
+    if slot_duration_s <= 0 or fps <= 0:
+        return {"safe": False, "code": "INVALID_SLOT_SPEC", "message": f"slot_duration_s={slot_duration_s}, fps={fps}"}
+    if in_s is None or out_s is None or out_s <= in_s or in_s < 0:
+        return {"safe": False, "code": "INVALID_TRIM_RANGE", "message": f"in_s={in_s}, out_s={out_s}"}
+
+    slot_frames = max(1, round(slot_duration_s * fps))
+    start_f = round(in_s * fps)
+    # Last included frame is end_f - 1
+    end_f = max(start_f + 1, round(out_s * fps))
+    start_slot = start_f // slot_frames
+    end_slot = (end_f - 1) // slot_frames
+    if start_slot != end_slot:
+        seam_f = (start_slot + 1) * slot_frames
+        seam_s = seam_f / float(fps)
+        return {
+            "safe": False,
+            "code": "CONCAT_SLOT_BOUNDARY_CROSS",
+            "message": (
+                f"Trim [{in_s:.3f}s, {out_s:.3f}s) (frames [{start_f}, {end_f})) crosses fixed concat slot "
+                f"boundary at {seam_s:.3f}s (frame {seam_f}, slot={slot_duration_s:g}s / {slot_frames}f)."
+            ),
+        }
+    return {"safe": True, "code": "OK", "slot_index": start_slot, "message": ""}
+
+
 def check_fps_cadence_safe(src_fps: float, target_fps: int) -> dict[str, Any]:
     """Check whether conforming src_fps -> target_fps via FFmpeg fps filter risks naive frame-duplication stutter.
     E.g., 24fps AI footage forced into 30fps without optical-flow interpolation creates ~20% periodic frozen frames.
@@ -189,11 +226,15 @@ def conform_clip(
     hw_encode: bool = False,
     head_buffer_frames: int = 4,
     strict_cadence: bool = False,
+    slot_duration_s: float | None = None,
 ) -> dict[str, Any]:
     """Conform a clip to strict CFR, BT.709 tv range, start_time=0, physically verified mute/badge/metadata."""
     source = Path(source).resolve()
     output = Path(output).resolve()
     info = probe_video(source)
+    slot_chk = check_concat_slot_boundary(in_s, out_s, slot_duration_s=slot_duration_s, fps=info["fps"])
+    if not slot_chk["safe"]:
+        raise ValueError(f"{slot_chk['code']}: {slot_chk['message']}")
     cadence = check_fps_cadence_safe(info["fps"], fps)
     if strict_cadence and not cadence["safe"]:
         raise ValueError(f"{cadence['code']}: {cadence['warning']}")
@@ -341,6 +382,7 @@ def conform_plan(
             badge_text=badge,
             ai_disclosure_note=ai_note,
             hw_encode=hw_encode,
+            slot_duration_s=(float(ff["concat_slot_s"]) if ff.get("concat_slot_s") is not None else None),
         )
         ff.update({
             "conformed_file": cres["output"],
@@ -373,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-slowmo", action="store_true")
     ap.add_argument("--hw-encode", action="store_true")
     ap.add_argument("--strict-cadence", action="store_true", help="Fail closed when upsampling lower fps (e.g. 24->30fps) via naive frame duplication")
+    ap.add_argument("--slot-duration-s", type=float, default=None, help="Fixed slot duration in seconds for multi-shot concatenated reels (e.g. 10.0)")
     args = ap.parse_args(argv)
     res = conform_clip(
         args.source, args.out,
@@ -385,6 +428,7 @@ def main(argv: list[str] | None = None) -> int:
         ai_disclosure_note=args.ai_disclosure,
         hw_encode=args.hw_encode,
         strict_cadence=args.strict_cadence,
+        slot_duration_s=args.slot_duration_s,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0

@@ -426,6 +426,75 @@ def check_text_overlaps(timeline):
     return out
 
 
+def _extract_phonetic_only_tokens(display_ref, tts_say):
+    """Compare canonical `display_ref` and phonetic `tts_say` to extract substitution-only characters/bigrams."""
+    if not isinstance(display_ref, str) or not isinstance(tts_say, str):
+        return set()
+    d_cjk = ''.join(_CJK.findall(display_ref))
+    s_cjk = ''.join(_CJK.findall(tts_say))
+    if not d_cjk or not s_cjk or d_cjk == s_cjk:
+        return set()
+    tokens = set()
+    if len(d_cjk) == len(s_cjk):
+        idx = 0
+        while idx < len(d_cjk):
+            if d_cjk[idx] != s_cjk[idx]:
+                j = idx + 1
+                while j < len(d_cjk) and d_cjk[j] != s_cjk[j]:
+                    j += 1
+                sub = s_cjk[idx:j]
+                if sub not in display_ref:
+                    if len(sub) >= 2:
+                        tokens.add(sub)
+                    else:
+                        # Include 1-char neighbor context from tts_say so common single characters do not false-positive
+                        lo = max(0, idx - 1)
+                        hi = min(len(s_cjk), j + 1)
+                        ctx = s_cjk[lo:hi]
+                        if len(ctx) >= 2 and ctx not in display_ref:
+                            tokens.add(ctx)
+                        elif sub not in d_cjk:
+                            tokens.add(sub)
+                idx = j
+            else:
+                idx += 1
+    else:
+        for ch in set(s_cjk) - set(d_cjk):
+            if ch not in display_ref and ch != '零':
+                tokens.add(ch)
+    return tokens
+
+
+def check_phonetic_leak(timeline):
+    """检查双轨文本（display_text vs say/tts_text）工程中是否存在 TTS 同音注音替换词误烧上屏。"""
+    if not isinstance(timeline, dict):
+        return []
+    out = []
+    for idx, ev in enumerate(timeline.get('events') or [], 1):
+        if not isinstance(ev, dict):
+            continue
+        tid = str(ev.get('id') or f'event{idx}')
+        at = _num(ev.get('start'))
+        say = ev.get('say') or ev.get('tts_text') or ev.get('phonetic_text')
+        disp_ref = ev.get('display_text') or ev.get('script_text')
+        cap = ev.get('caption') if isinstance(ev.get('caption'), str) else ''
+        if not isinstance(say, str) or not say.strip():
+            continue
+        if isinstance(disp_ref, str) and disp_ref.strip():
+            for tok in sorted(_extract_phonetic_only_tokens(disp_ref, say)):
+                if tok and tok in cap:
+                    out.append(_notice(
+                        at, tid, '注音词上屏',
+                        f'上屏字幕出现了仅用于 TTS 发音引导的替换词「{tok}」（规范原字应以 display_text 为准）。',
+                    ))
+        elif cap and cap.strip() == say.strip() and ev.get('has_phonetic_patch') is True:
+            out.append(_notice(
+                at, tid, '注音词上屏',
+                '事件标记了发音替换（has_phonetic_patch=true），但上屏 caption 与 TTS say 完全相同，疑似漏还原规范原字。',
+            ))
+    return out
+
+
 def run(timeline, brief_text=None, audience=None, limits=None, film=None):
     aud, src = pick_audience(audience, brief_text)
     events = timeline.get('events') if isinstance(timeline, dict) else None
@@ -436,6 +505,7 @@ def run(timeline, brief_text=None, audience=None, limits=None, film=None):
         + check_reads(shots, canvas)
         + check_script_alignment(timeline)
         + check_text_overlaps(timeline)
+        + check_phonetic_leak(timeline)
     )
     if brief_text is not None:
         notices += check_terms(parse_terms(section(brief_text, '术语'), film), events, shots)
@@ -488,7 +558,7 @@ def main(argv=None):
             at = '--' if n['at'] is None else f"{n['at']:.2f}s"
             print(f"[{at}] {n['target']} {n['kind']}：{n['message']}")
         print(f"共 {res['count']} 条提示（提示级，不拦截）。")
-    if a.strict_alignment and any(n['kind'] in ('高亮子串', '句引用', '卡片溢出', '安全区', '文字重叠') for n in res['notices']):
+    if a.strict_alignment and any(n['kind'] in ('高亮子串', '句引用', '卡片溢出', '安全区', '文字重叠', '注音词上屏') for n in res['notices']):
         return 1
     return 0
 

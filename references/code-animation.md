@@ -40,6 +40,7 @@ python3 scripts/mix_production_audio.py --video render.mp4 --narration narration
 5. **跨画幅改版保结构**：横转竖不是硬裁切左右，而是把舞台重排进 [standards.md](standards.md) 的竖屏安全区（`x 120–940`, `y 250–1500`, 字幕 `y ≤ 1600`）；字幕卡片底座保持常驻壳层，仅换内部文字避免卡片闪烁跳动。
 6. **内联 GSAP 语法前置校验**：生成 HTML 后顺手抽提内联 `<script>` 跑 `node --check`，防止语法错静默导致全片动画停在第 0 帧。
 7. **高帧率防 Seek 冻结**：嵌进 HyperFrames 的本地背景 `<video>` 资产务必重编码为 1 秒关键帧（30fps 下 `-r 30 -g 30 -keyint_min 30 -movflags +faststart`），消除渲染期稀疏关键帧告警与画面卡死。
+8. **Python / Canvas 命令式逐帧图版前置钩子**：不用浏览器 DOM、改由 Python（Pillow/OpenCV/NumPy）按进度 `u` 逐帧绘入帧缓冲时，编码前调用 `render_overlay.audit_frame_renderer(fn)` 采样 `u=(0.25,0.60,0.90)`，硬拦截同帧文字包围盒重叠、循环缩进重复叠绘、`@lru_cache` 底图原地写脏与距边 `<16px` 贴边。
 
 ## 三、产品宣传片与真实网页演示工具链
 
