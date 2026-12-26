@@ -8,6 +8,7 @@ their active `[start_s, end_s]` intervals — avoiding full-video browser re-ren
 from __future__ import annotations
 
 import argparse
+import export_web_delivery as delivery
 import json
 from pathlib import Path
 import subprocess
@@ -198,6 +199,7 @@ def apply_sparse_overlays(
     hw_encode: bool = False,
     allow_reoverlay: bool = False,
     allow_box_overlap: bool = False,
+    profile: str = "drama",
 ) -> dict[str, Any]:
     """Composite one or more timed overlays onto base_video in a single FFmpeg pass."""
     base_video = Path(base_video).resolve()
@@ -256,12 +258,19 @@ def apply_sparse_overlays(
 
         filters.append(f"[{cur}]format=yuv420p[vfinal]")
         cmd.extend(["-filter_complex", ";".join(filters), "-map", "[vfinal]", "-map", "0:a?"])
-        vcodec = "h264_videotoolbox" if hw_encode else "libx264"
-        cmd.extend(["-c:v", vcodec])
-        if not hw_encode:
-            cmd.extend(["-preset", "medium", "-crf", "19"])
+        probe = delivery.ffprobe_media(base_video)
+        stream = next(s for s in probe["streams"] if s["codec_type"] == "video")
+        if hw_encode:
+            fps = delivery._detect_fps(stream)
+            spec = delivery.PROFILES[profile]
+            cmd += ["-c:v", "h264_videotoolbox", "-profile:v", "high", "-level:v", "4.2",
+                    "-b:v", f"{spec.maxrate_kbps}k", "-maxrate", f"{spec.maxrate_kbps}k",
+                    "-g", str(max(1, round(fps * spec.gop_seconds)))]
+        else:
+            cmd += delivery.video_args(profile, delivery._detect_fps(stream),
+                                       duration=float(probe["format"]["duration"]))
         cmd.extend([
-            "-c:a", "copy",
+            *delivery.audio_args(profile),
             "-metadata", "sansheng_overlays_baked=1",
             "-movflags", "+use_metadata_tags+faststart",
             str(output),

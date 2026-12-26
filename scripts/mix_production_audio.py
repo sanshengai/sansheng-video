@@ -9,6 +9,7 @@ modifying its original receipt or claiming that another visual render occurred.
 from __future__ import annotations
 
 import argparse
+import export_web_delivery as delivery
 import hashlib
 import json
 import math
@@ -67,7 +68,7 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
         music_gain=.15, duck_gain=.03, narration_gain=1., normalize_lufs=None,
         pre_normalize_music_lufs=None,
         parent_receipt=None, attack=.1, release=.25, narration_offset=0.,
-        vocal_eq_nudge=False, sfx_cues=None):
+        vocal_eq_nudge=False, sfx_cues=None, profile="drama"):
     """Mix music at t=0, narration at its explicit offset; never truncate.
 
     source_audio: reject (default), preserve (add original lane), or replace
@@ -229,17 +230,19 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
             music_input_path = music_norm
             music_effective_lufs = measure_lufs(music_norm)
         candidate = Path(temp) / 'mixed.mp4'
+        # Keep the temporary mix lossless until loudness normalization.
+        codec = delivery.audio_args(profile) if normalize_lufs is None else ['-c:a', 'alac', '-ar', '48000']
         command = ['ffmpeg', '-v', 'error', '-nostdin', '-i', str(video), '-i', str(narration), '-i', str(music_input_path),
                    *sfx_inputs,
                    '-filter_complex', ';'.join(filters), '-map', '0:v:0', '-map', '[mix]', '-c:v', 'copy',
-                   '-c:a', 'aac', '-b:a', '192k', '-t', str(duration), '-movflags', '+faststart', str(candidate)]
+                   *codec, '-t', str(duration), *delivery.MUX_ARGS, str(candidate)]
         run(command); commands.append(command)
         if normalize_lufs is not None:
             from normalize_loudness import normalize_loudness
             normalized = Path(temp) / 'normalized.mp4'
-            normalize_loudness(str(candidate), normalize_lufs, output_path=str(normalized))
+            normalize_loudness(str(candidate), normalize_lufs, output_path=str(normalized), profile=profile)
             commands.append(['ffmpeg', '-hide_banner', '-y', '-i', str(candidate), '-c:v', 'copy',
-                             '-af', f'loudnorm=I={normalize_lufs}:TP=-1.5:LRA=11.0', '-ar', '48000', '-c:a', 'aac', '-b:a', '192k', '-shortest', str(normalized)])
+                             '-af', f'loudnorm=I={normalize_lufs}:TP=-1.5:LRA=11.0', *delivery.audio_args(profile), *delivery.MUX_ARGS, '-shortest', str(normalized)])
             candidate = normalized
         result = probe(candidate)
         if abs(float(result['format']['duration']) - duration) > .06:

@@ -13,6 +13,9 @@ from pathlib import Path
 import platform
 import shutil
 import subprocess
+import tempfile
+
+import export_web_delivery as delivery
 
 from runtime_support import locate_renderer, managed_command, verify_clip
 from production_timeline import check, digest, encoded
@@ -199,6 +202,26 @@ def render(project, source, runtime, browser, output, refresh=False, quality='dr
         raise ValueError('inputs changed while rendering; output cannot be accepted')
     if sound_preflight(project, data, metadata) != sound:
         raise ValueError('sound wiring changed while rendering')
+    # This runtime controls its own encoder. Finalize high-quality takes before
+    # signing anything. Never encode a compliant take a second time.
+    delivery_info = None
+    if quality == 'high':
+        silent = not data['requires_audio']
+        try:
+            errors, _ = delivery.check_delivery_spec(output, silent=silent)
+            mode = 'reuse'
+            if errors:
+                with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+                    candidate = Path(tmp) / 'candidate.mp4'
+                    mode = delivery.export_delivery(output, candidate, silent=silent)['mode']
+                    delivery.require_delivery(candidate, silent=silent, expected_fps=data['fps'],
+                                              expected_size=tuple(data['canvas']))
+                    candidate.replace(output)
+            delivery_info = delivery.require_delivery(output, silent=silent, expected_fps=data['fps'],
+                                                      expected_size=tuple(data['canvas']))
+            delivery_info['mode'] = mode
+        except (ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+            raise delivery.DeliveryError(f"Final delivery failed: {exc}") from exc
     probe = verify_clip(output, {'width': data['canvas'][0], 'height': data['canvas'][1], 'duration': data['duration']})
     streams = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_streams', '-of', 'json', str(output)],
                                        capture_output=True, text=True, check=True).stdout)['streams']
@@ -211,6 +234,8 @@ def render(project, source, runtime, browser, output, refresh=False, quality='dr
                'runtime_files': inputs, 'runtime_roots': runtime_roots(runtime, browser), 'host': {'system': platform.system(), 'release': platform.release(), 'machine': platform.machine()},
                'command': command, 'browser': str(browser), 'verification': {**probe, 'has_audio': has_audio,
                                                                              'sound_wiring': sound}}
+    if delivery_info:
+        receipt['delivery'] = delivery_info
     receipt_path = output.with_suffix('.render.json')
     receipt_path.write_text(encoded(receipt))
     return {'status': receipt['status'], 'receipt': str(receipt_path), 'output': str(output)}

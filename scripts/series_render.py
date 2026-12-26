@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 CODE = [HERE / name for name in (
     "series.py", "series_director.py", "series_render.py", "series_revision.py",
     "series.js", "series.css", "series_layout.js", "production_timeline.py", "check_readability.py",
-    "render_production.py", "runtime_support.py", "production_sound.py", "qa_delivery.py",
+    "render_production.py", "export_web_delivery.py", "runtime_support.py", "production_sound.py", "qa_delivery.py",
     "production_sound_review.py", "motion_review_schedule.py", "generate_sfx_tags.py",
 )]
 

@@ -6,9 +6,9 @@
   python3 scripts/export_web_delivery.py --check-only output.mp4 --profile drama
 
 特点：
-  - 母版与分发版双轨分离：保留源分辨率（不降 720p 避免文字发虚）与源容器元数据（-map_metadata 0 +use_metadata_tags）。
+  - 新片合成时直接调用编码参数，合规存量文件免重压。保留源分辨率（不降 720p 避免文字发虚）与源容器元数据（-map_metadata 0 +use_metadata_tags）。
   - 通过 VBV (-maxrate / -bufsize) 消除开场码率尖峰，配合 2-3 秒 GOP 与 +faststart 实现网页与移动端首帧秒开。
-  - 内置体积退化保护：若重编码未显著缩小体积，自动降级为无损视频流拷贝 + 音频瘦身，杜绝越压越大。
+  - 内置体积退化保护：存量修复时若节省有限，比较合规的视频流拷贝与重编码结果。
 """
 from __future__ import annotations
 
@@ -17,6 +17,9 @@ from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 import struct
+import math
+import shutil
+import tempfile
 import subprocess
 import sys
 from typing import Any
@@ -43,10 +46,10 @@ PROFILES: dict[str, DeliveryProfile] = {
     # 剧情短片、动漫短剧、产品宣传片、文章视频（立体声配乐 + 高动态画面）
     "drama": DeliveryProfile(
         name="drama",
-        crf=24,
+        crf=20,
         maxrate_kbps=2200,
         bufsize_kbps=4400,
-        gop_seconds=2.5,
+        gop_seconds=2.0,
         audio_kbps=96,
         audio_channels=2,
         max_total_kbps=2800,
@@ -74,10 +77,10 @@ PROFILES: dict[str, DeliveryProfile] = {
         crf=24,
         maxrate_kbps=1400,
         bufsize_kbps=2800,
-        gop_seconds=2.5,
+        gop_seconds=2.0,
         audio_kbps=64,
         audio_channels=1,
-        max_total_kbps=1800,
+        max_total_kbps=1600,
         max_audio_kbps=104,
         max_gop_seconds=4.0,
         max_moov_kb=512,
@@ -109,7 +112,7 @@ def ffprobe_media(path: Path) -> dict[str, Any]:
             "error",
             "-show_entries",
             "format=duration,bit_rate,size:format_tags:"
-            "stream=codec_type,codec_name,profile,width,height,r_frame_rate,avg_frame_rate,pix_fmt,bit_rate,sample_rate,channels",
+            "stream=codec_type,codec_name,profile,level,width,height,r_frame_rate,avg_frame_rate,pix_fmt,bit_rate,sample_rate,channels",
             "-of",
             "json",
             str(path),
@@ -253,6 +256,10 @@ def check_delivery_spec(
     profile_name: str = "drama",
     *,
     expected_tags: dict[str, str] | None = None,
+    silent: bool = False,
+    expected_size: tuple[int, int] | None = None,
+    expected_fps: float | None = None,
+    require_aigc: bool = False,
 ) -> tuple[list[str], dict[str, Any]]:
     """校验 MP4 是否满足流媒体交付红线。返回 (违规列表, 实测指标)。"""
     if profile_name not in PROFILES:
@@ -283,6 +290,8 @@ def check_delivery_spec(
         "duration_s": round(dur, 3),
         "total_kbps": total_kbps,
         "video_codec": v.get("codec_name") if v else None,
+        "fps": _detect_fps(v) if v else None,
+        "sample_rate": int(a.get("sample_rate") or 0) if a else None,
         "pix_fmt": v.get("pix_fmt") if v else None,
         "width": v.get("width") if v else None,
         "height": v.get("height") if v else None,
@@ -301,19 +310,38 @@ def check_delivery_spec(
             errors.append(f"Video codec is {v.get('codec_name')}, expected h264 for universal hardware decoding")
         if v.get("pix_fmt") != "yuv420p":
             errors.append(f"Pixel format is {v.get('pix_fmt')}, expected yuv420p")
+        if expected_size is not None and (v.get("width"), v.get("height")) != expected_size:
+            errors.append(f"Canvas differs from plan {expected_size}")
+        if not metrics["fps"]:
+            errors.append("Missing valid frame rate")
+        if expected_fps is not None and (not math.isfinite(expected_fps) or expected_fps <= 0
+                                        or abs(_detect_fps(v) - expected_fps) > 0.05):
+            errors.append(f"Frame rate differs from plan {expected_fps}")
+        if v.get("profile") != "High" or not 0 < int(v.get("level") or 0) <= 42:
+            errors.append("Expected H.264 High, level at most 4.2")
+    if require_aigc and not str(tags.get("AIGC", "")).strip():
+        errors.append("Missing AIGC metadata")
     if not boxes["moov_before_mdat"]:
         errors.append(f"Missing +faststart (moov is not before mdat: {boxes['boxes'][:6]})")
     if boxes["moov_kb"] > prof.max_moov_kb:
         errors.append(f"moov atom too large ({boxes['moov_kb']} KB > {prof.max_moov_kb} KB)")
     if total_kbps > prof.max_total_kbps:
         errors.append(f"Total bitrate too high ({total_kbps} kbps > {prof.max_total_kbps} kbps)")
-    if boxes["max_gop_seconds"] is not None and dur > prof.max_gop_seconds + 0.5:
+    if boxes["max_gop_seconds"] is None and dur > prof.max_gop_seconds:
+        errors.append("Cannot verify GOP")
+    if boxes["max_gop_seconds"] is not None:
         if boxes["max_gop_seconds"] > prof.max_gop_seconds:
             errors.append(f"Max GOP too long ({boxes['max_gop_seconds']}s > {prof.max_gop_seconds}s)")
     if a is None:
-        if not prof.allow_no_audio:
+        if not (silent or prof.allow_no_audio):
             errors.append("Missing audio stream")
     else:
+        if silent or prof.strip_audio:
+            errors.append("Expected silent video")
+        if metrics["sample_rate"] != 48000:
+            errors.append("Audio sample rate must be 48000 Hz")
+        if audio_kbps <= 0:
+            errors.append("Cannot verify audio bitrate")
         if a.get("codec_name") != "aac":
             errors.append(f"Audio codec is {a.get('codec_name')}, expected aac")
         if audio_kbps > prof.max_audio_kbps:
@@ -327,16 +355,66 @@ def check_delivery_spec(
 
 def _detect_fps(video_stream: dict[str, Any] | None) -> float:
     if not video_stream:
-        return 24.0
-    rate = video_stream.get("avg_frame_rate") or video_stream.get("r_frame_rate") or "24/1"
+        return 0.0
+    rate = video_stream.get("avg_frame_rate") or video_stream.get("r_frame_rate") or "0/1"
     try:
         num, _, den = rate.partition("/")
         fps = float(num) / float(den or 1)
-        if 5.0 <= fps <= 120.0:
+        if 0 < fps <= 120.0:
             return fps
     except Exception:
         pass
-    return 24.0
+    return 0.0
+
+
+def video_args(profile_name: str = "drama", fps: float = 30, *, preset: str = "medium",
+               threads: int = 4, duration: float = 0, segment_seconds: float | None = None) -> list[str]:
+    """Attach at the last pixel-producing stage. Preserve the timeline clock."""
+    prof = PROFILES[profile_name]
+    if not math.isfinite(fps) or fps <= 0 or fps > 120 or not math.isfinite(duration) or duration < 0:
+        raise ValueError("Invalid timeline")
+    gop = str(max(1, round(fps * prof.gop_seconds)))
+    # Avoid unnecessary composition-time tables on long movies.
+    settings = []
+    if profile_name == "drama":
+        settings += ["aq-mode=1", "aq-strength=0.5", "psy-rd=0.75,0.0"]
+    if duration * fps > 13500:
+        settings += ["b-pyramid=none", "bframes=6", "b-adapt=0"]
+    # A fresh VBV buffer for every short shot can overshoot the whole-film
+    # ceiling. Limit the initial allowance to the headroom of that shot.
+    span = duration if segment_seconds is None else segment_seconds
+    if span > 0:
+        headroom = prof.max_total_kbps - prof.maxrate_kbps - prof.max_audio_kbps - 24
+        allowance = max(1 / fps, 0.75 * headroom * span / prof.bufsize_kbps)
+        if allowance < 0.9:
+            settings.append(f"vbv-init={allowance:.5f}")
+    compact = ["-x264-params", ":".join(settings)] if settings else []
+    return ["-c:v", "libx264", "-preset", preset, "-crf", str(prof.crf),
+            "-maxrate", f"{prof.maxrate_kbps}k", "-bufsize", f"{prof.bufsize_kbps}k",
+            "-profile:v", "high", "-level:v", "4.2", *compact,
+            "-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
+            "-pix_fmt", "yuv420p", "-threads", str(threads)]
+
+
+def audio_args(profile_name: str = "drama", *, silent: bool = False) -> list[str]:
+    prof = PROFILES[profile_name]
+    if silent or prof.strip_audio:
+        return ["-an"]
+    return ["-c:a", "aac", "-b:a", f"{prof.audio_kbps}k", "-ar", "48000", "-ac", str(prof.audio_channels)]
+
+
+MUX_ARGS = ("-movflags", "+faststart+use_metadata_tags")
+
+
+class DeliveryError(ValueError):
+    """A production file failed its delivery gate."""
+
+
+def require_delivery(path: Path, profile_name: str = "drama", **intent: Any) -> dict[str, Any]:
+    errors, metrics = check_delivery_spec(path, profile_name, **intent)
+    if errors:
+        raise DeliveryError("Delivery check failed: " + "; ".join(errors))
+    return metrics
 
 
 def build_ffmpeg_command(
@@ -348,6 +426,7 @@ def build_ffmpeg_command(
     preset: str = "medium",
     threads: int = 4,
     copy_video: bool = False,
+    duration: float = 0,
 ) -> list[str]:
     if profile_name not in PROFILES:
         raise ValueError(f"Unknown profile: {profile_name}")
@@ -356,22 +435,10 @@ def build_ffmpeg_command(
     if not prof.strip_audio:
         cmd += ["-map", "0:a:0?"]
     cmd += ["-map_metadata", "0"]
-    if copy_video:
-        cmd += ["-c:v", "copy"]
-    else:
-        gop = str(max(24, min(90, round(fps * prof.gop_seconds))))
-        cmd += [
-            "-c:v", "libx264", "-preset", preset, "-crf", str(prof.crf),
-            "-maxrate", f"{prof.maxrate_kbps}k", "-bufsize", f"{prof.bufsize_kbps}k",
-            "-profile:v", "high", "-level", "4.2",
-            "-g", gop, "-keyint_min", gop, "-sc_threshold", "40",
-            "-pix_fmt", "yuv420p", "-threads", str(threads),
-        ]
-    if prof.strip_audio:
-        cmd += ["-an"]
-    else:
-        cmd += ["-c:a", "aac", "-b:a", f"{prof.audio_kbps}k", "-ar", "48000", "-ac", str(prof.audio_channels)]
-    cmd += ["-movflags", "+faststart+use_metadata_tags", "-f", "mp4", str(dst)]
+    cmd += (["-c:v", "copy"] if copy_video
+            else video_args(profile_name, fps, preset=preset, threads=threads, duration=duration))
+    cmd += audio_args(profile_name)
+    cmd += [*MUX_ARGS, "-f", "mp4", str(dst)]
     return cmd
 
 
@@ -383,6 +450,7 @@ def export_delivery(
     preset: str = "medium",
     threads: int = 4,
     min_savings_ratio: float = 0.05,
+    silent: bool = False,
     preserve_tag_keys: tuple[str, ...] = ("AIGC",),
 ) -> dict[str, Any]:
     """将源母版导出为流媒体交付版，自动验帧率/分辨率/时长/元数据/+faststart/体积不膨胀。"""
@@ -394,6 +462,8 @@ def export_delivery(
     src_v = next((s for s in (src_probe.get("streams") or []) if s.get("codec_type") == "video"), None)
     if src_v is None:
         raise ValueError(f"Source has no video stream: {src}")
+    if silent and any(s.get("codec_type") == "audio" for s in src_probe["streams"]):
+        raise ValueError("Expected silent video")
     src_fps = _detect_fps(src_v)
     src_bytes = src.stat().st_size
     src_dur = float((src_probe.get("format") or {}).get("duration") or 0.0)
@@ -401,11 +471,25 @@ def export_delivery(
     expected_tags = {k: src_tags[k] for k in preserve_tag_keys if k in src_tags}
 
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_suffix(".part.mp4")
+    errors, original = check_delivery_spec(src, profile_name, expected_tags=expected_tags, silent=silent)
+    if not errors:
+        if src.resolve() != dst.resolve():
+            with tempfile.TemporaryDirectory(dir=dst.parent) as temp:
+                copy = Path(temp) / "pass.mp4"
+                shutil.copyfile(src, copy)
+                copy.replace(dst)
+        return {"mode": "reuse", "profile": profile_name, "src_bytes": src_bytes, "dst_bytes": src_bytes,
+                "savings_pct": 0.0, "metrics": {**original, "path": str(dst)}}
+    if src.resolve() == dst.resolve():
+        raise ValueError("In-place re-encoding is forbidden")
+    tempdir = tempfile.TemporaryDirectory(dir=dst.parent)
+    tmp = Path(tempdir.name) / "delivery.mp4"
     try:
-        cmd = build_ffmpeg_command(src, tmp, profile_name, fps=src_fps, preset=preset, threads=threads, copy_video=False)
+        cmd = build_ffmpeg_command(src, tmp, profile_name, fps=src_fps, preset=preset, threads=threads, copy_video=False, duration=src_dur)
         subprocess.run(cmd, check=True)
-        errs, metrics = check_delivery_spec(tmp, profile_name=profile_name, expected_tags=expected_tags)
+        errs, metrics = check_delivery_spec(tmp, profile_name=profile_name, expected_tags=expected_tags, silent=silent)
+        if abs(metrics.get("fps", 0) - src_fps) > 0.05:
+            errs.append("Frame rate changed")
         if errs:
             raise RuntimeError("Delivery spec check failed: " + "; ".join(errs))
         if (metrics["width"], metrics["height"]) != (src_v.get("width"), src_v.get("height")):
@@ -417,17 +501,18 @@ def export_delivery(
         # 体积保护：若已很小或未达最小缩小比例且源本身已是 H.264/yuv420p，尝试视频无损直拷仅瘦身音轨
         if metrics["bytes"] > int(src_bytes * (1.0 - min_savings_ratio)):
             if src_v.get("codec_name") == "h264" and src_v.get("pix_fmt") == "yuv420p":
-                fb_tmp = dst.with_suffix(".copy.part.mp4")
+                fb_tmp = tmp.with_name("copy.mp4")
                 try:
                     fb_cmd = build_ffmpeg_command(src, fb_tmp, profile_name, fps=src_fps, threads=threads, copy_video=True)
                     subprocess.run(fb_cmd, check=True)
-                    fb_errs, fb_metrics = check_delivery_spec(fb_tmp, profile_name=profile_name, expected_tags=expected_tags)
+                    fb_errs, fb_metrics = check_delivery_spec(fb_tmp, profile_name=profile_name, expected_tags=expected_tags, silent=silent)
                     if not fb_errs and fb_metrics["bytes"] < metrics["bytes"]:
                         fb_tmp.replace(tmp)
                         metrics = fb_metrics
                         mode = "copy-video-reencode-audio"
                 finally:
                     fb_tmp.unlink(missing_ok=True)
+        metrics["path"] = str(dst)
         tmp.replace(dst)
         return {
             "mode": mode,
@@ -438,7 +523,7 @@ def export_delivery(
             "metrics": metrics,
         }
     finally:
-        tmp.unlink(missing_ok=True)
+        tempdir.cleanup()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -449,10 +534,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--preset", default="medium", choices=["fast", "medium", "slow"])
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--check-only", action="store_true", help="仅做流媒体交付红线校验，不转码")
+    parser.add_argument("--silent", action="store_true", help="验收明确无声的成片")
+    parser.add_argument("--size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"))
+    parser.add_argument("--fps", type=float)
+    parser.add_argument("--require-aigc", action="store_true")
     args = parser.parse_args(argv)
+    if not args.check_only and (args.silent or args.size or args.fps is not None or args.require_aigc):
+        parser.error("Intent checks require --check-only")
 
     if args.check_only:
-        errs, metrics = check_delivery_spec(args.input, profile_name=args.profile)
+        errs, metrics = check_delivery_spec(args.input, profile_name=args.profile, silent=args.silent,
+                                             expected_size=tuple(args.size) if args.size else None,
+                                             expected_fps=args.fps, require_aigc=args.require_aigc)
         print(json.dumps({"ok": not errs, "errors": errs, "metrics": metrics}, ensure_ascii=False, indent=2))
         return 0 if not errs else 1
 

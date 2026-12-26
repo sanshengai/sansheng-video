@@ -197,6 +197,15 @@ def test_batch_preflight_retry_and_lock(monkeypatch, tmp_path):
     assert r["episodes"]["good"]["status"] == "reused"
     Path(report["episodes"]["good"]["movie"]).write_bytes(b"stale")
     assert series.run("batch", jobs, *args, lock)["episodes"]["good"]["status"] == "rendered_not_reviewed"
+    def fail_gate(project, *args):
+        calls.append("render-" + project.parent.name)
+        raise series.DeliveryError("bad GOP")
+    calls.clear()
+    monkeypatch.setattr(series.film, "finish", fail_gate)
+    stop = series.run("batch", {"first": source, "next": source}, *args, lock)
+    assert stop["failures"] == ["first"]
+    assert stop["episodes"]["next"]["status"] == "blocked"
+    assert calls == ["plan-first", "plan-next", "render-first"]
     template.write_text(json.dumps({**style, "version": "2"}))
     with pytest.raises(ValueError, match="stale"):
         series.run("batch", jobs, *args, lock)

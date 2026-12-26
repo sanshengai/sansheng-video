@@ -11,6 +11,8 @@ metadata:
 
 先看交付范围与前期制作单。整片共用一条主时间线（唯一整数帧规划 `production_plan.json` → 唯一物理装配真源 `EDL JSON v2`），不同镜头按叙事责任自主选择最优履约方式，前期确认方向后中后段全自动直出。
 
+**先定规格，单集直出。** 开工锁定画幅、原生帧率、声音意图和 [交付档位](references/standards.md#视频交付档位)。最后一次生成画面时套用档位，第一集验证清晰度、声音、起播和拖动后再批量。逐集验收，网页、App 与归档复用同一份合格 MP4。仅明确需要二次剪辑或其他交付规格时另存高码率母版。见 [验收与例外](references/delivery-and-qa.md)。
+
 ## 第一步：能力探测与统一入口（`scripts/svideo.py`）
 
 1. 局改先定位工程和影响段。开工先在 Skill 根执行 `python3 scripts/svideo.py capabilities`（或 `python3 setup.py --capabilities --json`）获取实时本机能力快照（零 Key 渠道、可选 Key、硬编与本地音频库状态）；启用私有并发资源池时再跑 `python3 setup.py --check-fleet`。快照里的 `read_before_sourcing` 有值时，选任何配乐、音效、转场或品牌件之前先读完这些文件。

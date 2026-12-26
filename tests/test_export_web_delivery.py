@@ -88,3 +88,56 @@ def test_check_delivery_spec_rejects_long_gop_missing_and_empty_files(tmp_path: 
         ewd.export_delivery(empty, tmp_path / "out.mp4")
     with pytest.raises(ValueError):
         ewd.check_delivery_spec(long_gop, profile_name="nonexistent")
+
+
+@pytest.mark.parametrize("fps,profile,gop", [(24, "drama", 48), (30, "drama", 60),
+                                            (29.97, "drama", 60), (25, "speech", 50),
+                                            (24, "documentary", 72), (30, "splash", 60)])
+def test_timeline(fps, profile, gop):
+    args = ewd.video_args(profile, fps)
+    spec = ewd.PROFILES[profile]
+    assert args[args.index("-g") + 1] == args[args.index("-keyint_min") + 1] == str(gop)
+    assert args[args.index("-maxrate") + 1] == f"{spec.maxrate_kbps}k"
+    assert args[args.index("-bufsize") + 1] == f"{spec.bufsize_kbps}k"
+    assert "-r" not in args
+    assert ("-an" in ewd.audio_args(profile)) == (profile == "splash")
+
+
+@pytest.mark.parametrize("fps", [0, -24, float("nan"), float("inf")])
+def test_invalid_clock(fps):
+    with pytest.raises(ValueError):
+        ewd.video_args("drama", fps)
+
+
+@pytest.mark.parametrize("silent", [True, False])
+def test_encode_once_and_reuse(tmp_path, monkeypatch, silent):
+    src, dst = tmp_path / "episode.mp4", tmp_path / "copy.mp4"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=s=320x180:r=30:d=4.3", "-f", "lavfi", "-i",
+                    "sine=sample_rate=48000:duration=4.3",
+                    *ewd.video_args(fps=30), *ewd.audio_args(silent=silent),
+                    "-metadata", "AIGC=sample", *ewd.MUX_ARGS, str(src)], check=True)
+    flags = ["--check-only", str(src)] + (["--silent"] if silent else [])
+    assert ewd.main([*flags, "--fps", "30", "--size", "320", "180", "--require-aigc"]) == 0
+    assert ewd.main([*flags, "--fps", "24"]) == 1
+    assert ewd.main([*flags, "--size", "180", "320"]) == 1
+    assert ewd.require_delivery(src, silent=silent)["max_gop_seconds"] == 2.0
+    with pytest.raises(ewd.DeliveryError):
+        ewd.require_delivery(src, silent=not silent)
+    monkeypatch.setattr(ewd, "build_ffmpeg_command", lambda *a, **kw: pytest.fail("unexpected encode"))
+    before = src.read_bytes()
+    assert ewd.export_delivery(src, src, silent=silent)["mode"] == "reuse"
+    assert ewd.export_delivery(src, dst, silent=silent)["mode"] == "reuse"
+    assert src.read_bytes() == dst.read_bytes() == before
+
+
+def test_metadata_and_empty_rejection(tmp_path):
+    path = tmp_path / "sample.mp4"
+    path.touch()
+    with pytest.raises(ewd.DeliveryError):
+        ewd.require_delivery(path)
+    _make_sample(path)
+    errors, _ = ewd.check_delivery_spec(path, require_aigc=True)
+    assert any("AIGC" in err for err in errors)
+    with pytest.raises(ValueError, match="In-place"):
+        ewd.export_delivery(path, path)

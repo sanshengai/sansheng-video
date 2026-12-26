@@ -20,6 +20,10 @@
 
 > **能力边界**：本包是面向 Agent 的制作规范与确定性工具集，不捆绑付费视频/配音/上传 API，也不替作者做最终审美签收；公开核心无固定作者水印，品牌与私有素材通过可选 `profile` 注入。
 
+## 一份成片直接交付
+
+开工时选定[规格](references/standards.md#视频交付档位)。默认故事与图文配乐用 `drama`，长片、口播与静音开屏分别选 `documentary`、`speech`、`splash`。首集先验，后续逐集检查。网页、App 和归档复用同一文件。需要高码率剪辑母版的旧工作流请显式使用 `assemble_edl.py --profile master`。[验收命令与例外](references/delivery-and-qa.md)
+
 ## 确认样片后批量制作
 
 先看完整样片，用自然语言说出修改意见。Agent 记录每次改动，支持撤销和重做。模板确认后，图解系列可按同一规则批量出片。内置 17 种画面组件，检查数据引用、字幕读速和横竖排版，重跑时复用核验过的成片。详见[系列制作与示例](references/series.md)。
@@ -96,6 +100,8 @@ python3 setup.py --check --runtime /path/to/project/node_modules/hyperframes --b
 <img src="assets/qrcode-gongzhonghao.png" alt="微信公众号：叁笙早安AI" width="180">
 
 ## English Guide
+
+Choose a [delivery profile](references/standards.md#视频交付档位) before rendering. The default assembly produces one checked MP4 for web, app and archive. Validate a pilot, then check each episode. Use `assemble_edl.py --profile master` for a high-bitrate editing master. Existing compliant files pass through unchanged.
 
 [Series production](references/series.md) supports reversible source edits for all three tracks. For explanatory animation, the Agent renders a complete sample, applies feedback and locks the confirmed template before batch rendering. Seventeen treatments share one timeline, with independent caption timing, attributed data, layout checks and resumable per-episode output.
 

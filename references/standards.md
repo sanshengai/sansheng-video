@@ -45,12 +45,25 @@
 
 | 维度 | 标准默认值 | 覆盖 / 校验入口 |
 |---|---|---|
-| **帧率与 GOP** | AI 生成成片 **24fps**（1s GOP `-g 24`）；代码/HyperFrames 成片 **30fps**（1s GOP `-g 30`）；实拍剪辑跟随源片帧率。**防卡顿四红线**：① `24fps` 素材入 `30fps` 时间线或正向慢放（`setpts > 1.00`）严禁裸 `-vf fps=30` 硬复制帧，也严禁在大幅运动/慢放下用 `minterpolate=mi_mode=blend` 线性混叠（会产生欺骗一阶重复帧指标的双影顿挫），须用原生 `24fps` 时钟或光流补帧（如 RIFE，对内嵌重帧源片先做保时间戳去重）；② 严禁用 `tpad=stop_mode=clone` 或过短 `<video>` 尾帧定格凑时长；③ 静图缓推必走 CSS 浮点 `transform: scale()` 或浮点仿射亚像素插值（禁 FFmpeg `zoompan` 与整数 `crop(int(x))`） | `ffprobe`；`conform.py --strict-cadence`；`qa_motion.py --fail-on-issues` / `qa_delivery.py --fail-on-stutter` / `svideo.py verify --check-motion`（中心 ROI 四象限硬拦截）；在线流媒体允许 2–3s GOP（见 [delivery-and-qa.md](delivery-and-qa.md)） |
+| **帧率与 GOP** | AI 生成成片 **24fps**（常规档每 48 帧一个关键帧）；代码/HyperFrames 成片 **30fps**（常规档每 60 帧一个关键帧）；实拍剪辑跟随源片帧率。**防卡顿四红线**：① `24fps` 素材入 `30fps` 时间线或正向慢放（`setpts > 1.00`）严禁裸 `-vf fps=30` 硬复制帧，也严禁在大幅运动/慢放下用 `minterpolate=mi_mode=blend` 线性混叠（会产生欺骗一阶重复帧指标的双影顿挫），须用原生 `24fps` 时钟或光流补帧（如 RIFE，对内嵌重帧源片先做保时间戳去重）；② 严禁用 `tpad=stop_mode=clone` 或过短 `<video>` 尾帧定格凑时长；③ 静图缓推必走 CSS 浮点 `transform: scale()` 或浮点仿射亚像素插值（禁 FFmpeg `zoompan` 与整数 `crop(int(x))`） | `ffprobe`；`conform.py --strict-cadence`；`qa_motion.py --fail-on-issues` / `qa_delivery.py --fail-on-stutter` / `svideo.py verify --check-motion`（中心 ROI 四象限硬拦截）；在线流媒体允许 2–3s GOP（见 [delivery-and-qa.md](delivery-and-qa.md)） |
 | **响度与真峰值** | 平台目标：通用/视频号 **−16 LUFS**，抖音/小红书 **−14 LUFS**；验收容差 **±1.0 LU**；门禁真峰值 **≤ −1.0 dBTP**（内部编码目标 **−1.5 dBTP**） | `profile.json → delivery.loudness`；`normalize_loudness.py` / `qa_delivery.py` |
 | **声音层级** | **人声领衔**：有旁白或对白时，配乐闪避居人声之下（通常低 16–22 dB）；**无人声段落按场景决定**：自然环境写实镜配乐居环境声之下或持平，情绪蒙太奇/片头片尾可由配乐领衔 | 最终靠真实试听核对相对电平与空间连续性 |
 | **竖屏安全区（1080×1920）** | 主体与信息排版区 **`x 120–940`**（左留 120px，右留 140px 避开平台交互栏）、**`y 250–1500`**；字幕底边硬上限 **`y ≤ 1600`** | `check_readability.py --strict-alignment`（各平台 UI 会变，不作官方安全区承诺） |
 | **字幕与文字停留** | 字幕读速默认 **≤ 9 字/秒**（学习向可在 profile 设为 **≤ 7 字/秒**）；屏幕信息卡最短停留 **`max(1.5s, 字数 ÷ 4.5 + 1.5s)`** | `profile.json → delivery.caption_cps`；`check_readability.py` |
 | **转场时长** | 默认硬切；同日/切场暗转（dip）**0.3s**；时间推移叠化（dissolve）**0.4–0.5s**；图形擦除/滑动 **0.45–0.6s** | 生成期 12 种转场选型与穿插编排见 [transitions.md](transitions.md) |
+
+## 视频交付档位
+
+横屏默认 1920×1080，竖屏默认 1080×1920。明确约定其他尺寸时按制作单验收，保留原生帧率，禁止为达标盲目缩小画面或复制帧。使用 MP4、H.264 High（最高 Level 4.2）、yuv420p、AAC 48 kHz（无声片无轨）。索引前置，普通片 moov ≤512 KiB，开屏 ≤128 KiB。自定义画幅和高帧率须先确认解码能力。
+
+| 档位与用途 | CRF | 视频限速 / 缓冲（kbps / kbit） | 关键帧间隔 | 音轨（kbps） | 验收上限（总平均 kbps / 最大间隔 / 音频 kbps） |
+|---|---:|---:|---:|---|---|
+| `drama` 默认，故事、图文配乐、动画 | 20 | 2200 / 4400 | 2 秒 | 96 双声道 | 2800 / 3.5 秒 / 136 |
+| `documentary` 长篇绘本、纪录片 | 26 | 2400 / 4800 | 3 秒 | 96 双声道 | 3200 / 4 秒 / 136 |
+| `speech` 纯口播、低动态讲解 | 24 | 1400 / 2800 | 2 秒 | 64 单声道 | 1600 / 4 秒 / 104 |
+| `splash` 静音开屏、短循环 | 24 | 1800 / 3600 | 2 秒 | 无 | 2400 / 3.5 秒 / 无 |
+
+参数取自 `scripts/export_web_delivery.py` 的 `PROFILES`。帧数按 `round(fps × 秒数)` 计算，切点可提前插入关键帧。VBV 控制一定缓冲窗口内的码率，实际平均随画面复杂度变化。首集应覆盖密集小字、暗部和运动画面，必要时增加最难片段。逐帧核对文字轮廓和拖影，有同源对齐参考时可抽测 VMAF（目标 ≥94），无参考时不为评分额外制作整集母版。分数不能替代视听抽检。未通过就调整制作参数重验该集，保留原始工程，禁止整批结束才补压。
 
 ## 三、系列与批量扩展纪律
 

@@ -39,6 +39,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import assemble_edl
+import export_web_delivery as delivery
 import audio_resolver as ar
 import bgm_stitcher
 import compile_edl
@@ -235,6 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bld.add_argument("--conform", action="store_true", help="Physically conform all shots first into out-edl.parent/conformed/")
     p_bld.add_argument("--assemble", action="store_true", help="Physically assemble MP4 via assemble_edl (+ overlays & audio mix)")
     p_bld.add_argument("--out-mp4", type=Path, default=None, help="Final output MP4 path when --assemble is enabled")
+    p_bld.add_argument("--delivery-profile", choices=tuple(delivery.PROFILES), default="drama")
     p_bld.add_argument("--apply-overlays", action="store_true", help="Composite EDL overlay_tracks via render_overlay")
     p_bld.add_argument("--narration", type=Path, default=None, help="Narration WAV for final audio mix (with BGM + SFX from audio_cues)")
     p_bld.add_argument("--speech-intervals", type=Path, default=None, help="Optional JSON [[start,end],...] speech ducking windows")
@@ -384,6 +386,10 @@ def main(argv: list[str] | None = None) -> int:
 
         # Optional real physical assembly + sparse overlay + multi-track BGM/SFX mix!
         if args.assemble:
+            if args.delivery_profile == "splash" and (args.audio_mode != "silent" or args.narration):
+                raise ValueError("Splash requires silent intent")
+            if args.narration and not args.narration.is_file():
+                raise ValueError("Missing narration")
             out_mp4 = (args.out_mp4 or (work_root / "final_assembled.mp4")).resolve()
             rough_mp4 = work_root / "_rough_assembled.mp4"
             if rough_mp4.exists():
@@ -393,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
                     str(args.out_edl.resolve()),
                     audio_path=args.audio_file,
                     output_path=str(rough_mp4),
-                    audio_mode=args.audio_mode,
+                    audio_mode=args.audio_mode, profile="master" if edl["overlay_tracks"] else args.delivery_profile,
                 )
             cur_video = rough_mp4
 
@@ -403,7 +409,7 @@ def main(argv: list[str] | None = None) -> int:
                     ovl_mp4.unlink()
                 with contextlib.redirect_stdout(sys.stderr):
                     ro.apply_sparse_overlays(
-                        cur_video, edl["overlay_tracks"], ovl_mp4,
+                        cur_video, edl["overlay_tracks"], ovl_mp4, profile=args.delivery_profile,
                         width=int(edl["metadata"]["width"]), height=int(edl["metadata"]["height"]),
                     )
                 cur_video = ovl_mp4
@@ -447,7 +453,7 @@ def main(argv: list[str] | None = None) -> int:
                         source_audio="reject",
                         vocal_eq_nudge=(sel_bgm.get("dialogue_fit") == "duck_required"),
                         normalize_lufs=args.target_lufs,
-                        sfx_cues=sfx_list,
+                        sfx_cues=sfx_list, profile=args.delivery_profile,
                     )
                 result["output_mp4"] = str(out_mp4)
                 result["mix_duration_s"] = mix_res["duration"]
@@ -458,6 +464,10 @@ def main(argv: list[str] | None = None) -> int:
                     out_mp4.unlink()
                 cur_video.replace(out_mp4)
                 result["output_mp4"] = str(out_mp4)
+            meta = edl["metadata"]
+            result["delivery"] = delivery.require_delivery(
+                out_mp4, args.delivery_profile, silent=args.audio_mode == "silent" and not args.narration,
+                expected_size=(int(meta["width"]), int(meta["height"])), expected_fps=float(meta["fps"]))
 
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0

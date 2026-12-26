@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import argparse
+import export_web_delivery as delivery
 import json
 import math
 from fractions import Fraction
@@ -138,7 +139,8 @@ def _timing_tolerance(fps):
 def assemble(edl_path: str, audio_path: Optional[str] = None,
              output_path: Optional[str] = None, fps: Optional[float] = None,
              do_validate: bool = True, audio_mode: Optional[str] = None,
-             width: Optional[int] = None, height: Optional[int] = None) -> str:
+             width: Optional[int] = None, height: Optional[int] = None,
+             profile: str = "drama") -> str:
     """Three-stage assembly with explicit external/source/silent audio intent.
 
     Automatically honors `metadata.width`, `metadata.height`, and `metadata.fps` when
@@ -257,22 +259,33 @@ def assemble(edl_path: str, audio_path: Optional[str] = None,
         print(f"frame quantization: requested {timeline_end:.6f}s -> {expected_duration:.6f}s")
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="video_assemble_", dir=Path(output_path).parent) as tmpdir:
-        segments = _extract_segments(scenes, edl_path, tmpdir, fps, frames, width, height, audio_mode, channels)
+        if profile not in (*delivery.PROFILES, "master"):
+            raise ValueError("Unknown delivery profile")
+        if profile == "splash" and audio_mode != "silent":
+            raise ValueError("Splash requires explicit silent mode")
+        segments = _extract_segments(scenes, edl_path, tmpdir, fps, frames, width, height, audio_mode, channels, profile)
         assembled = _concat_segments(segments, tmpdir)
         candidate = str(Path(tmpdir) / "candidate.mp4")
-        _finish_audio(assembled, audio_path, candidate, audio_mode)
+        if profile == "drama":
+            _finish_audio(assembled, audio_path, candidate, audio_mode)
+        else:
+            _finish_audio(assembled, audio_path, candidate, audio_mode, profile)
         _verify_output(candidate, sum(frames), fps, width, height, audio_mode)
+        if profile != "master":
+            delivery.require_delivery(Path(candidate), profile, silent=audio_mode == "silent",
+                                      expected_size=(width, height), expected_fps=fps)
         # Atomic no-clobber publication on the same filesystem, after validation.
         os.link(candidate, output_path)
     print("complete: " + output_path)
     return output_path
 
 
-def _extract_segments(scenes, edl_path, tmpdir, fps, frames, width, height, audio_mode, channels):
+def _extract_segments(scenes, edl_path, tmpdir, fps, frames, width, height, audio_mode, channels, profile):
     """Video plus PCM intermediates avoid AAC priming gaps at each splice."""
     scale = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
              f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:{PAD_COLOR},setsar=1,setpts=PTS-STARTPTS")
     segments = []
+    total = sum(frames) / fps
     for i, (scene, count) in enumerate(zip(scenes, frames)):
         duration = count / fps
         # MOV retains a frame-representable video clock plus PCM. Matroska's
@@ -282,8 +295,11 @@ def _extract_segments(scenes, edl_path, tmpdir, fps, frames, width, height, audi
         command = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i",
                    _resolve(_scene_source(scene), edl_path), "-ss", str(scene["source_in"]),
                    "-t", f"{duration:.12f}", "-map", "0:v:0", "-vf", scale,
-                   "-r", str(fps), "-fps_mode", "cfr", "-c:v", "libx264",
-                   "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"]
+                   "-r", str(fps), "-fps_mode", "cfr"]
+        if profile == "master":
+            command += ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"]
+        else:
+            command += delivery.video_args(profile, fps, duration=total, segment_seconds=duration)
         if audio_mode == "source":
             command += ["-map", "0:a:0", "-af", "asetpts=PTS-STARTPTS",
                         "-c:a", "pcm_s16le", "-ar", "48000", "-ac", str(channels)]
@@ -306,7 +322,7 @@ def _concat_segments(segments, tmpdir):
     return assembled
 
 
-def _finish_audio(video_file, audio_file, output_path, audio_mode):
+def _finish_audio(video_file, audio_file, output_path, audio_mode, profile="drama"):
     command = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", video_file]
     if audio_mode == "external":
         command += ["-i", audio_file, "-map", "0:v:0", "-map", "1:a:0"]
@@ -317,10 +333,12 @@ def _finish_audio(video_file, audio_file, output_path, audio_mode):
     command += ["-c:v", "copy"]
     if audio_mode == "silent":
         command += ["-an"]
-    else:
+    elif profile == "master":
         command += ["-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
+    else:
+        command += delivery.audio_args(profile)
     # No -shortest, padding, mixing or duration crop: preserve both complete streams.
-    _run(command + ["-movflags", "+faststart", output_path])
+    _run(command + [*delivery.MUX_ARGS, output_path])
 
 
 def _verify_output(path, frame_count, fps, width, height, audio_mode, decode=True):
@@ -356,6 +374,7 @@ def main(argv=None):
     parser.add_argument("--audio", help="external audio; explicitly replaces source audio")
     parser.add_argument("--audio-mode", choices=("external", "source", "silent"))
     parser.add_argument("--out")
+    parser.add_argument("--profile", choices=(*delivery.PROFILES, "master"), default="drama")
     parser.add_argument("--fps", type=float, default=None, help="Output FPS (defaults to EDL metadata.fps or 30)")
     parser.add_argument("--width", type=int)
     parser.add_argument("--height", type=int)
@@ -363,7 +382,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         assemble(args.edl, args.audio, args.out, args.fps, not args.no_validate,
-                 args.audio_mode, args.width, args.height)
+                 args.audio_mode, args.width, args.height, args.profile)
     except (ValueError, OSError, KeyError, TypeError) as error:
         parser.error(str(error))
 

@@ -43,6 +43,7 @@
 from __future__ import annotations
 
 import argparse
+import export_web_delivery as delivery
 import json
 import re
 import shutil
@@ -101,6 +102,7 @@ def normalize_loudness(
     target_lufs: float,
     lra: float = 11.0,
     output_path: Optional[str] = None,
+    profile: str = "drama",
 ) -> Path:
     """把 input_path 的音轨归一化到 target_lufs, 画面 copy 不重编码, 返回输出路径.
 
@@ -160,12 +162,8 @@ def normalize_loudness(
         "copy",          # 只动音轨, 画面零重编码
         "-af",
         audio_filter,
-        "-ar",
-        "48000",         # loudnorm 内部会升采到 192kHz，显式回 48kHz 防 Linux FFmpeg 6.x 产 192kHz AAC 导致时长偏移与平台不兼容
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
+        *delivery.audio_args(profile),
+        *delivery.MUX_ARGS,
         "-shortest",
         str(out),
     ]

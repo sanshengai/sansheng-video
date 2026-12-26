@@ -1,29 +1,26 @@
 # 共享底座 · 交付、封面、流媒体导出与独立评审
 
-> **交付节奏分两档**（数字阈值统一以 [standards.md](standards.md) 为准）：
-> - **模板锁死、无审后嵌封面的系列/单集**（终版即发布输入）：**一集一次成型** -- 终版渲染同轮顺手出**归档母版 + 在线播放版 + 横竖封面 WebP + 验收回执**，不把转码和补封面留到发布前返工。
-> - **需人工审片签收后再嵌封面、或候选期可能返工的连续剧/高成本短片**：**候选审片期只出归档母版**（避免草稿阶段白压 `slow` 流媒体浪费算力与磁盘），签收发布时走同一条自动晋升流一次性产出**嵌封面终版母版 + 在线播放版 + WebP 封面 + 验收回执**。
+## 一、从第一集直接交付
 
-## 一、三件套产物分工
-
-| 产物 | 用途与定位 | 工具与硬门禁 |
-|---|---|---|
-| **1. 归档母版（Master）** | 高码率留存、二次剪辑与高规格发布源（不直接挂公网播放） | 路线渲染器 / `assemble_edl.py` → `qa_delivery.py` |
-| **2. 在线播放版（Web Streaming）** | 网页、App 与移动端秒开播放（H.264 High `yuv420p`、VBV 峰值限流、2–3s 短 GOP、AAC 64–96k、`+faststart`、防体积膨胀降级） | `export_web_delivery.py` + `--check-only` |
-| **3. 横竖封面图（Covers）** | 网页卡片、App 列表与社媒封面（横 `1200×675`/`640×360`、竖 `720×1280`/`360×640` WebP，体积上限 350/120 KB，宽高比偏差 >2% 拒绝，内容 SHA-8 命名） | `export_covers.py` + `--check-only` |
+- 开工时在制作单写明 [交付档位](standards.md#视频交付档位)、画幅、帧率、声音、封面及标识要求。首集验收后沿用参数，换模板、时间线或编码参数需重验。单集输出成片、封面与验收记录。记录档位、实测数据和最终文件摘要，网页、App、归档和冷备按同一摘要取件。
+- `svideo.py build --assemble --delivery-profile drama` 或 `assemble_edl.py --profile drama` 默认直接交付。自定义渲染器在最后一次产生像素的 FFmpeg 命令接入 `video_args(profile, fps, duration=seconds)`、`audio_args(profile, silent=...)` 和 `MUX_ARGS`。沿用元数据，混音尽量直拷视频，合格文件只读核验。用 `require_delivery` 绑定尺寸、帧率、静音意图和必要标签，再写回执。逐集失败即停，修复后从失败集继续。
+- 仅二次剪辑或另有规格时用 `assemble_edl.py --profile master`。审后嵌封面在最终合成时完成，临时中间片验收后按项目约定清理。外部渲染器无法控制编码时，在该集签收前检查输出，只有不合规时从原始输出适配一次。高质量 HyperFrames 路线会在签署摘要前执行此步骤。
+- 横竖 WebP 封面（横 `1200×675`/`640×360`、竖 `720×1280`/`360×640` WebP，体积上限 350/120 KB，宽高比偏差 >2% 拒绝，内容 SHA-8 命名）。
 
 ```sh
-# 1. 导出并核验在线流媒体版（预设：drama | documentary | speech | splash）
-python3 scripts/export_web_delivery.py master.mp4 -o web.mp4 --profile documentary
-python3 scripts/export_web_delivery.py --check-only web.mp4 --profile documentary
+# 1. 正常交付只检查。需要隐式标识时加 --require-aigc，计划无声时加 --silent
+python3 scripts/export_web_delivery.py --check-only final.mp4 --profile drama --size 1920 1080 --fps 30
+
+# 仅存量不合规文件或受限的外部渲染器使用。合规输入复用原字节
+# python3 scripts/export_web_delivery.py legacy.mp4 -o final.mp4 --profile drama
 
 # 2. 导出并核验横竖 WebP 封面 + 缩略图（可传 --profile-dir 覆写尺寸预算）
 python3 scripts/export_covers.py cover_master.png --out-dir covers/ --stem ep01-16x9 [--profile-dir <dir>]
 python3 scripts/export_covers.py --check-only covers/
 
 # 3. 完整技术 QA（响度/真峰值、黑帧/冻结帧、四象限中心 ROI 流畅度、切点与三张联系表）
-python3 scripts/qa_delivery.py master.mp4 [--timeline timeline.json] --out qa/ [--fail-on-stutter] [--profile-dir <dir>]
-python3 scripts/qa_motion.py master.mp4 [--timeline timeline.json] --fail-on-issues
+python3 scripts/qa_delivery.py final.mp4 [--timeline timeline.json] --out qa/ [--fail-on-stutter] [--profile-dir <dir>]
+python3 scripts/qa_motion.py final.mp4 [--timeline timeline.json] --fail-on-issues
 ```
 
 ### 封面与首帧约定

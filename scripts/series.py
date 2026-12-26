@@ -11,6 +11,7 @@ from uuid import uuid4
 import production_timeline as clock
 import render_production
 import series_render as film
+from export_web_delivery import DeliveryError
 from runtime_support import utcnow, locate_renderer
 from series_revision import atomic, fingerprint, load, revise
 
@@ -119,7 +120,11 @@ def run(mode, jobs, template, gsap, browser, runtime, root, lock=None):
             ready.append((row, source, job, key, project))
         except Exception as exc:
             row.update(status="failed", stage="preflight", error=f"{type(exc).__name__}: {exc}")
+    blocked = False
     for row, source, job, key, project in ready if mode != "preflight" else ():
+        if blocked:
+            row.update(status="blocked", stage="delivery", error="Previous episode failed delivery")
+            continue
         try:
             if film.signature(template, gsap) != signature or (confirmation and clock.digest(lock) != lock_hash):
                 raise ValueError("production policy changed")
@@ -135,7 +140,8 @@ def run(mode, jobs, template, gsap, browser, runtime, root, lock=None):
             atomic(receipt, take)
             row.update(status="rendered_not_reviewed", movie=result["output"], receipt=str(receipt))
         except Exception as exc:
-            row.update(status="failed", stage="render", error=f"{type(exc).__name__}: {exc}")
+            blocked = isinstance(exc, DeliveryError)
+            row.update(status="failed", stage="delivery" if blocked else "render", error=f"{type(exc).__name__}: {exc}")
     report = {"mode": mode, "signature": signature, "episodes": rows,
               "failures": [k for k, v in rows.items() if v["status"] == "failed"]}
     atomic(root / f"run-{run_id}.json", report)
