@@ -33,10 +33,10 @@
   ```
 - **已配置 Profile**（经 `SANSHENG_VIDEO_PROFILE_DIR` 或仓根 gitignored `profile/` 软链指向目录内的 `profile.json`）：读取 `context_file`、`brand`、`media_library` 与 `delivery` 覆盖项；`media_library` 声明 `tool` 与 `cue_protocol: 1` 时，`svideo.py resolve` 把声音清单整体交给它（stdin 传 `{project, cues}`，返回 `{results}`，形状同 `audio_resolver`），工具出错即停，不回落别处；未配置时走纯开源中性模式。
 
-## 二、声音来源优先级与许可红线
+## 二、声音来源与许可
 
 1. **取用顺序**：按第一节统一次序，不另设一套。
-2. **许可硬底线**：统一按 [rights-and-credits.md](rights-and-credits.md) 的 R0–R4 写入 `source-ledger.json`；CC BY 与片内署名曲目（如 SoundImage）必须完整履行对应署名位置；NC/ND/SA 与未知许可禁入常规商用成片。
+2. **许可**：统一按 [rights-and-credits.md](rights-and-credits.md) 的 R0–R4 写入 `source-ledger.json`；CC BY 与片内署名曲目（如 SoundImage）必须完整履行对应署名位置；NC/ND/SA 与未知许可禁入常规商用成片。
 3. **混音与响度命令**：
    - 双轨/多轨确定性包络混音（支持 `--vocal-eq-nudge` 温和挖出 1.8kHz 人声口袋）：`python3 scripts/mix_production_audio.py`
    - 独立两遍 EBU R128 响度归一：`python3 scripts/normalize_loudness.py input.mp4 --platform shipinhao --out output.mp4`（支持 `--lufs` 显式覆盖目标值，自动保持 48 kHz 采样率防时长漂移）。

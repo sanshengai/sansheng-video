@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """检查制作单 brief.md 的必填标题是否齐全（只查有没有，不评好坏）。
 
-判据来源：references/brief-template.md 的「标题与必填」表。
+判据来源：references/standards.md 的制作单模板。
 """
 import argparse
 import json

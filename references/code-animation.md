@@ -33,7 +33,7 @@ python3 scripts/mix_production_audio.py --video render.mp4 --narration narration
 
 ## 二、渲染与合成确定性准则（模型难以自行猜中）
 
-1. **HyperFrames `tl.seek(ts)` 跳过根时间轴 `onUpdate`**：渲染器逐帧定位只精确求值 GSAP 子补间，且静默 `tl.seek(ts)` 默认抑制事件回调。任何随时间连续演算的 Canvas/SVG 动画（波形、粒子、计数器、弹簧相机），务必使用 JS 对象属性 `setter` 驱动的线性子补间（`EX.bindClock()`：`tl.to(driver, { t: total, duration: total, ease: "none", lazy: false }, 0)`），在渲染与版式审计下均 100% 同步求值。
+1. **HyperFrames `tl.seek(ts)` 跳过根时间轴 `onUpdate`**：渲染器逐帧定位只精确求值 GSAP 子补间，且静默 `tl.seek(ts)` 默认抑制事件回调。任何随时间连续演算的 Canvas/SVG 动画（波形、粒子、计数器、弹簧相机），使用 JS 对象属性 `setter` 驱动的线性子补间（`EX.bindClock()`：`tl.to(driver, { t: total, duration: total, ease: "none", lazy: false }, 0)`），在渲染与版式审计下均 100% 同步求值。
 2. **缩放容器禁写 `will-change: transform`，静图缓推走 CSS 浮点矩阵**：被虚拟摄像机放大的 SVG/DOM 容器切勿挂 `will-change: transform`（否则无头 Chromium 按 1× 位图缓存再拉伸导致矢量发糊）；多拍复用元素后续 `fromTo` 必设 `immediateRender: false`。静态照片/插画的 Ken Burns 缓推直接输出高分洁净 PNG，在浏览器合成层用 CSS 浮点 `transform: scale()` / `translate3d()` 亚像素推进，**禁用 FFmpeg `zoompan`**（整数像素步进会产生肉眼可见的阶梯抖动，被 `qa_motion.py` `ZOOMPAN_STAIRCASE_JITTER` 硬拦截）。
 3. **FFmpeg 裁切禁 `trim=start_frame=`**：多画幅改版或二次裁切时，时间基（timebase）变化会让 `trim=start_frame=` 静默失效或错帧；一律改用秒级 `trim=start=<s1>:end=<s2>,setpts=PTS-STARTPTS` 并核对首帧偏差。
 4. **FFmpeg 禁 `-frames:v` 与 `-c:a copy` 同用**：视频按帧数硬截断时流拷贝音频会截断尾 AAC 包引发播放爆音或时长漂移；改用 `-t <seconds>` 或明确重新编码对齐音画（`-shortest`）。

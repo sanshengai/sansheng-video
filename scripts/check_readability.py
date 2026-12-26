@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# ---- 阈值：与 references/craft-defaults.md 「默认值」表保持一致 ----
+# ---- 阈值：与 references/standards.md 「默认值」表保持一致 ----
 READ_SPEED_MAX = {'adult': 9.0, 'learners': 7.0}   # 字幕读速上限（字/秒）
 CAPTION_MIN_SECONDS = 1.8                           # 字幕单条时长下限
 CAPTION_CHARS_PER_LINE = 16                         # 每行字数

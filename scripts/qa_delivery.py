@@ -24,7 +24,7 @@ DEFAULT_LUFS = -14.0          # 没有 profile 时的默认目标
 PLATFORM_DEFAULT_LUFS = {"shipinhao": -16.0, "douyin": -14.0, "xhs": -14.0}
 DEFAULT_TRUE_PEAK_MAX = -1.0  # 真峰值上限：AAC 编码会抬高峰值，留 1 dB 余量防削波
 SILENT_LUFS = -70.0            # ebur128 的绝对门限：低于它视为静音轨
-LOUDNESS_TOLERANCE_LU = 1.0   # ±1 LU：平台响度归一的常见容差，见 references/craft-defaults.md
+LOUDNESS_TOLERANCE_LU = 1.0   # ±1 LU：平台响度归一的常见容差，见 references/standards.md
 HOLD_OVERLAP_RATIO = 0.5      # 与 reads 重叠达到冻结段一半以上 = 设计停留
 REVIEW_SECS = 3.0             # 非设计停留且 >= 3 秒 = 待查
 CUT_MERGE_FRAMES = 2          # 相邻间隔 <= 2 帧的检出切点合并为一次

@@ -45,7 +45,7 @@ python3 scripts/svideo.py build work/fulfilled_plan.json --conform --assemble --
 python3 scripts/svideo.py verify --edl work/edl.json --grammar --ledger work/source-ledger.json --video work/final.mp4 --plan work/fulfilled_plan.json
 ```
 
-### 五项真实硬门禁（代码物理核验，绝不自标绿灯）
+### 五项由代码核验的检查
 1. **反重跑污染与动作级簇化（`source_triage.py`）**：重跑默认清除过期 `local_file/sha256`（仅指纹一致且已核验复用保留）；簇键含 `action` 与 `truth_mode`，杜绝不同动作共享同一搜词池。
 2. **深度定段 + FFmpeg 返回码硬校验（`segment_locator.py`）**：先拉 `chapters / VTT subtitle_hints / heatmap` 再分段抓取；FFmpeg 扫描非零退出直接报错，绝不把报错日志误判成“零黑帧干净片段”。
 3. **无视觉裁决绝不 `ADMITTED`（`source_review.py` / `source_fulfill.py`）**：`exact` 必须同时满足**显式视觉证据（`visual` + `semantic_match ≥ 0.80` + 显式 `era_match ≥ 0.70`）+ 独立非视觉佐证（`caption/ocr/metadata/archive_record`）**，仅凭 metadata 或联系表缺失一律拒收。

@@ -4,7 +4,7 @@
 
 ## 一、默认整单元同源锁定（Unit-Level Backend Pinning）
 
-不同视频模型家族在色彩、锐度、运动学与原生音频采样率上存在显著差异。**同一生产单元（通常为一集）默认锁死单一后端家族，绝不静默混拼**：
+不同视频模型家族在色彩、锐度、运动学与原生音频采样率上存在显著差异。**同一生产单元（通常为一集）默认只用一个后端家族，不悄悄混拼**：
 
 - **`exclusive`（默认）**：整个单元锁定单一 `family`（如 `flow-omni`、`muse`、`openweights-h3`、`grok`）。多渠道并行加速靠**整单元横向分流**（如 A 集走 Flow、B 集走 Muse、C 集走云 GPU 开源模型），既拉满全通道吞吐又保每集画风统一。
 - **`role-partitioned`（显式特例）**：仅当制作单明确按视觉语法分区（如 `dialogue → flow-omni`、`broll → muse`、`montage → openweights-h3`）时允许启用；每个镜头必须显式声明已注册 `role`，未声明角色即硬拒。
@@ -32,7 +32,7 @@ python3 scripts/unitctl.py check <unit_dir> [--dispatch-manifest <unit_dir>/disp
 1. **原子占位与单调 Fencing Token**：每次借用账号/车道/出口/GPU 时，账本一次性锁定目标资源集并返回单调递增 `generation` 令牌；远端执行端与入库门禁校验该令牌，彻底杜绝过期进程覆盖新任务结果。
 2. **本地与远端区分探活**：`liveness_kind=local` 校验本机 PID 存活，进程异常退出后过期租约自动回收；`liveness_kind=remote`（远端主机或云 GPU 任务）绝不因心跳短延迟盲抢，而是标为 `stale-unknown` 并等待远端对账或显式回收，防双跑烧额度。
 3. **全局频控门与 `SUBMIT_INTENT` 幂等**：同一出口代理的冷却期、云算力抢卡间隔（如 30s）由账本 `rate_gates` 全局强制；远端点击/提交前先登记 `SUBMIT_INTENT`，断网超时后优先按项目列表零成本回捞，避免重复提交。
-4. **单窗满载，多窗礼让（Work-Conserving Fair Share）**：只有一个窗口在跑时，允许 `claim --max all` 吃满全部可用健康渠道（无人抢卡绝不中途关机丢热权重）；第二窗口或短音频任务加入等待队列后，账本置 `yield_requested=true`，持有方在当前镜头边界平稳释放，绝不硬杀在跑镜头。
+4. **单窗满载，多窗礼让（Work-Conserving Fair Share）**：只有一个窗口在跑时，允许 `claim --max all` 吃满全部可用健康渠道（没人排队就不中途关机，免得重新加载权重）；第二窗口或短音频任务加入等待队列后，账本置 `yield_requested=true`，持有方在当前镜头边界平稳释放，绝不硬杀在跑镜头。
 5. **硬安全边界**：
    - `billing=metered`（按量付费接口）默认硬拒，必须提供显式授权凭证与预算上限方可借用。
    - 不同鉴权与计费体系（例如网页订阅额度与云端 GPU 计算节点）默认独立计量（`enforce_principal_mutex: false`），仅在同体系易冲突时按策略开启主身份互斥。

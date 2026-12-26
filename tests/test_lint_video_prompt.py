@@ -62,7 +62,7 @@ def test_catches_1085_static_camera_vs_gallop_away_and_blank_read_and_cuts_to():
     }
     issues = lvp.lint_shot_prompt(shot, mode="i2v-action")
     codes = {x["code"] for x in issues}
-    assert {"camera_action_conflict", "blank_carrier_read_conflict", "no_speech_vocal_trigger", "cuts_to_leak"} <= codes
+    assert {"subject_leaves_static_frame", "blank_carrier_read_conflict", "no_speech_vocal_trigger", "cuts_to_leak"} <= codes
 
 
 def test_word_budget_warning_and_negation_stripping():
@@ -162,7 +162,7 @@ def test_locked_still_drift_trigger_catches_bad_allows_negated_and_mutates():
         "audio": "Quiet wind only; no music, no speech.",
     }
     issues = lvp.lint_shot_prompt(bad_water, mode="i2v-still")
-    assert any(x["code"] == "locked_still_drift_trigger" and x["severity"] == "error" for x in issues), issues
+    assert any(x["code"] == "locked_still_drift_trigger" and x["severity"] == "warning" for x in issues), issues
 
     bad_light = {
         "id": "S02",
@@ -569,3 +569,20 @@ def test_openweights_h3_budget_and_multishot_opt_in():
 
 
 
+
+
+def test_only_certain_mistakes_block():
+    """Two levels: contradictions block, risks are hints."""
+    def level(shot, code, mode="i2v-action"):
+        return next((x["severity"] for x in lvp.lint_shot_prompt(shot, mode=mode) if x["code"] == code), None)
+    assert level({"camera": "static shot", "action": "slow push-in"}, "camera_action_conflict") == "error"
+    assert level({"light": "night, bright daylight"}, "light_conflict") == "error"
+    walk_out = {"camera": "static shot", "action": "he walks out of frame"}
+    assert level(walk_out, "camera_action_conflict") is None and level(walk_out, "subject_leaves_static_frame") == "warning"
+    raw = {"raw_prompt": "Static camera. He walks out of frame."}
+    assert level(raw, "camera_action_conflict") is None and level(raw, "subject_leaves_static_frame") == "warning"
+    assert level({"indoor": True, "first_frame": "a room", "ambient": "carts pass in the villages outside"}, "indoor_outdoor_bleed") == "warning"
+    # Wording the shot-card translators use must be seen by the same check.
+    assert level({"raw_prompt": "Static camera. The camera pushes in to her hand."}, "camera_action_conflict") == "error"
+    assert level({"raw_prompt": "The camera pushes in to her hand."}, "camera_action_conflict") is None
+    assert level({"raw_prompt": "Static camera. She pushes in the drawer and pans for gold."}, "camera_action_conflict") is None

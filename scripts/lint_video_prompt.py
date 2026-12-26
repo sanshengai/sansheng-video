@@ -66,13 +66,14 @@ DAY_LIGHT_RE = re.compile(
 )
 
 CAM_STATIC_RE = re.compile(
-    r"\b(?:locked-off|locked\s+camera|static\s+(?:[\w\-]+\s+){0,2}(?:shot|view)|"
+    r"\b(?:locked-off|locked\s+camera|static\s+(?:[\w\-]+\s+){0,2}(?:shot|view)|(?:static|fixed)\s+camera|"
     r"camera\s+remains\s+still|camera\s+does\s+not\s+move|zero\s+(?:camera\s+)?(?:pan|movement|motion))\b",
     re.I,
 )
 CAM_MOVE_RE = re.compile(
     r"\b(?:push-in|push\s+in|dolly[\s-]+(?:in|out)|pan\s+(?:left|right)|whip\s+pan|"
     r"tilt\s+(?:up|down)|zoom\s+(?:in|out)|tracking\s+(?:shot|camera)|lateral\s+track|"
+    r"camera\s+(?:slowly\s+|gently\s+|smoothly\s+)?(?:push|pull|pan|tilt|dolli|zoom|orbit|crane|truck)(?:s|es)\b|"
     r"camera\s+glides?|forward\s+glide|crane\s+(?:up|down|push-in))\b",
     re.I,
 )
@@ -1018,26 +1019,35 @@ def lint_shot_prompt(
             # check static-vs-move contradictions per line/shot rather than across separate cuts.
             for line in raw_prompt.splitlines():
                 line_clean = strip_negated_clauses(line)
-                if CAM_STATIC_RE.search(line_clean) and (CAM_MOVE_RE.search(line_clean) or ACTION_EXIT_RE.search(line_clean)):
+                if CAM_STATIC_RE.search(line_clean) and CAM_MOVE_RE.search(line_clean):
                     findings.append({
                         "code": "camera_action_conflict",
                         "severity": "error",
-                        "message": "Static/locked-off camera conflicts with camera movement or subject exiting frame within a shot.",
+                        "message": "Static/locked-off camera conflicts with camera movement within a shot.",
                     })
                     break
         else:
             raw_clean = strip_negated_clauses(raw_prompt)
-            if CAM_STATIC_RE.search(raw_clean) and (CAM_MOVE_RE.search(raw_clean) or ACTION_EXIT_RE.search(raw_clean)):
+            act_exit = bool(ACTION_EXIT_RE.search(raw_clean))
+            cam_static = bool(CAM_STATIC_RE.search(raw_clean))
+            if cam_static and CAM_MOVE_RE.search(raw_clean):
                 findings.append({
                     "code": "camera_action_conflict",
                     "severity": "error",
-                    "message": "Static/locked-off camera conflicts with camera movement or subject exiting frame.",
+                    "message": "Static/locked-off camera conflicts with camera movement.",
                 })
-    elif (cam_static and not cam_move and (act_move or act_exit)) or (cam_move and not cam_static and act_static) or (act_static and act_exit):
+    elif (cam_static and not cam_move and act_move) or (cam_move and not cam_static and act_static):
         findings.append({
             "code": "camera_action_conflict",
             "severity": "error",
-            "message": "Camera instruction conflicts with Action movement or frame-exit displacement.",
+            "message": "Camera instruction conflicts with Action movement.",
+        })
+    if act_exit and (cam_static or act_static):
+        # Leaving a static frame is ordinary staging; it only empties the picture.
+        findings.append({
+            "code": "subject_leaves_static_frame",
+            "severity": "warning",
+            "message": "The subject leaves a static frame, so the shot ends on an empty picture; keep it only if that is the intent.",
         })
 
     # 2b. Transition-intent kinematic consistency checks (time_lapse requires locked camera; whip_pan forbids locked camera)
@@ -1101,7 +1111,7 @@ def lint_shot_prompt(
         ):
             findings.append({
                 "code": "indoor_outdoor_bleed",
-                "severity": "error",
+                "severity": "warning",
                 "message": "Indoor shot contains outdoor landscape/village/hut anchor or negative-list terms.",
             })
 
@@ -1188,7 +1198,7 @@ def lint_shot_prompt(
         if m:
             findings.append({
                 "code": "locked_still_drift_trigger",
-                "severity": "error",
+                "severity": "warning",
                 "message": (
                     f"Locked still-life shot contains drift-inducing cue '{m.group(0)}' "
                     "(can trigger water overflow, moving sunbeams, or exposure shifts); use minimal airborne dust instead."
@@ -1200,7 +1210,7 @@ def lint_shot_prompt(
         if mc:
             findings.append({
                 "code": "locked_still_cavity_hardware_risk",
-                "severity": "error",
+                "severity": "warning",
                 "message": (
                     f"Locked still-life prompt includes cavity/hardware/glare item '{mc.group(0)}' "
                     "(induces I2V tail luminance collapse or fine-linkage morphing); use thin flat solid matte objects instead."

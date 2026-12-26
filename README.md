@@ -81,14 +81,14 @@ python3 setup.py --check --runtime /path/to/project/node_modules/hyperframes --b
 | **浏览器布局与 Seek 巡检** | `audit_svg_dom_layout.mjs` 拦 SVG 碰撞溢出、`check_timeline_seek.py` 验帧序稳定性；需 Playwright | 跳过浏览器巡检，其余工具正常；安装 Playwright 后用 `setup.py --check --browser-checks` |
 | **成片技术测量** | `qa_delivery.py` 测 EBU R128 响度、冻结帧与三张联系表；需 `numpy`、`Pillow` | 不影响剪辑与编译；安装 `requirements.txt` 即可启用 |
 | **数理化混血引擎（STEM B2）** | ManimGX 渲染矢量公式与 3D 舞台，经 `stem_hybrid_kit.py` 叠轨进 HyperFrames 外壳 + 离线 KaTeX；需自装 Python 3.13+ `manimgx` 与 `katex` | 默认走纯 HyperFrames + `stem_kit.py`（B1）；按 [stem-animation.md](references/stem-animation.md) 启用 |
-| **Google Flow 网页自动化** | 用个人订阅额度按单会话常驻驱动 Omni 1.2 / Veo 3.1 Lite；需自装 `gflow-cli` 或 `flow-mcp`（MIT） | 仅使用通用提示词编译与机检；按 [ai-adapters.md](references/ai-adapters.md) 配置可见浏览器安全模式 |
+| **Google Flow 手动提交** | 用自己的订阅额度拍 Omni / Veo Lite：本 Skill 编译提示词和提交清单，由本人在浏览器里提交，再把片子交回来验收 | 其他模型照常可用；2026-12 实测自动化提交会被判为异常活动，做法见 [ai-adapters.md](references/ai-adapters.md) |
 | **本机任务队列包装** | 把重渲染命令交给已有本机调度锁 | 默认直接执行；设置 `SANSHENG_VIDEO_COMMAND_PREFIX` 为 JSON argv 数组 |
 
 配置示例见 `.env.example` 与 `profile.example/profile.json`。
 
 ## 致谢与验证
 
-- 改编代码、上游许可与可选运行时声明统一见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（含 `video-director`、`music-video-director-skill`、`mcp-video`、HyperFrames、ManimGX、KaTeX、`gflow-cli`、`flow-mcp` 等）。
+- 改编代码、上游许可与可选运行时声明统一见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（含 `video-director`、`music-video-director-skill`、`mcp-video`、HyperFrames、ManimGX、KaTeX 等）。
 - 贡献与回归测试：安装 `requirements-dev.txt`，执行 `git config core.hooksPath .githooks` 启用脱敏护栏后运行 `python3 -m pytest tests -q`；安全问题见 [SECURITY.md](SECURITY.md)。
 
 ## 关于作者 · About the author

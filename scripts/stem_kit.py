@@ -29,7 +29,7 @@ from typing import Callable, Iterable, Sequence
 
 PORTRAIT_CANVAS = (1080, 1920)
 LANDSCAPE_CANVAS = (1920, 1080)
-# Matches references/craft-defaults.md safe-area defaults.
+# Matches references/standards.md safe-area defaults.
 PORTRAIT_SAFE_BOX = (120.0, 250.0, 940.0, 1500.0)
 LANDSCAPE_SAFE_MARGIN = 96.0
 

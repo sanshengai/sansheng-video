@@ -1,6 +1,7 @@
 """Continuity: real mistakes are caught, ordinary editing is not, and empty input never passes as clean."""
 import copy
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -246,6 +247,24 @@ def test_board_quotes_known_models_only_and_asks_once_per_look(tmp_path):
     shots.write_text(json.dumps(data), encoding="utf-8")
     missing = cli("board", shots, "--out", sheet)
     assert missing.returncode == 1 and "还缺画面：S02" in missing.stdout
+
+
+@pytest.mark.parametrize("sec, res, want", [(6, "720p", 18), (10, "720p", 30), (12, "720p", 42), (15, "360p", 20)])
+def test_only_the_extra_seconds_cost_more(sec, res, want):
+    assert c.estimate(table({"seconds": sec, "resolution": res, "flow_model": "omni-1.2"})) == (want, [])
+
+
+@pytest.mark.parametrize("shot", [{"seconds": 16, "flow_model": "omni-1.2"}, {"flow_model": "omni-1.2"}, {"seconds": 6}, {"seconds": 6, "flow_model": "omni-1.2", "resolution": "4K"}])
+def test_unknown_price_is_reported_not_guessed(shot):
+    assert c.estimate(table(shot)) == (0, ["S01"])
+
+
+def test_model_facts_carry_source_and_date():
+    facts = json.loads((ROOT / "references/model-facts.json").read_text(encoding="utf-8"))
+    assert facts["models"]
+    for name, row in facts["models"].items():
+        assert "checked" in row and "sources" in row, name
+        assert not row["checked"] or (re.fullmatch(r"\d{4}-\d\d-\d\d", row["checked"]) and all(u.startswith("https://") for u in row["sources"]) and row["sources"]), name
 
 
 def test_empty_table(tmp_path):

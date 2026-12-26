@@ -39,6 +39,27 @@
 
 写的时候问三个问题：观众看得出谁在动、动了多少、最后怎样吗？图里已经有的东西是不是又说了一遍？结尾和下一镜接得上吗？
 
+## 把动作写得看得见
+
+写部位、方向、幅度和结果，少写形容词。下面是起点，按画面改：
+
+| 东西 | 可以这样写 |
+|---|---|
+| 布料 | the hem lifts with the wind and falls back; the sleeve creases at the elbow as the arm bends |
+| 头发 | loose strands lift across the cheek, then settle |
+| 手 | the fingers close around the handle one by one; the thumb presses the lid shut |
+| 液体 | a thin steady stream; the surface rises to two-thirds and ripples die out |
+| 烟与蒸汽 | steam rises, thins and drifts to the left |
+| 车辆 | the body leans outward in the turn; dust trails behind the rear wheels |
+| 重物 | the knees bend first, then the box leaves the floor; the rope goes taut before the cart moves |
+| 走路 | the heel lands first, weight shifts forward, the coat swings half a beat late |
+
+先有原因，再有结果：门开了光才进来，绳子绷紧车才动。
+
+## 竖屏短片：静音看前 3 秒
+
+关掉声音只看前 3 秒，答得出这三个问题再生成后面：谁或什么是主角？正在发生什么？为什么要看下去？答不出就改首帧或第一个动作，不靠加快剪辑补救。一条片只留一个悬念、一次转折。这是经验做法，没有数据证明对所有题材都有效。
+
 ## 各模型怎么翻译
 
 | 目标 | 写法 | 依据（核验日期 2026-12-26） |

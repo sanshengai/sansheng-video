@@ -22,14 +22,14 @@ python3 scripts/compile_remake_plan.py remake_plan.json \
   --platform kling --swap swap_round1.json --swap swap_round2.json --cumulative \
   --lint --workbench-html out/workbench.html --out out/
 
-# 3. 单独运行 omni-ref 提示词三项硬拦截
+# 3. 单独运行 omni-ref 提示词检查
 python3 scripts/lint_video_prompt.py out/prompts.json --mode omni-ref \
   --forbidden-terms "OldBrand,OldTagline" --ref-count 3
 ```
 
 仓内最小离线示例见 `examples/remake-minimal/`（零外部 API 密钥，30 秒可验证完整编译与对照工作台）。
 
-## 三、三项硬拦截与商用合规底线
+## 三、检查会拦的三件事，和音轨
 
 1. **原片品牌词防泄露（`source_brand_leak`）**：替换版提示词严禁残留原片品牌名、水印文字或专属卖点，须在清单 `forbidden_source_terms` 显式登记并经 `--lint` 拦截。
 2. **参考图编号强对齐（`ref_index_mismatch`）**：正文引用的 `@image1..@imageN` 必须与本段实际上传图数量和顺序 100% 匹配，避免模型把人物图错当产品图。

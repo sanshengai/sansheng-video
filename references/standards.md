@@ -16,7 +16,7 @@
 平台：shipinhao（或 douyin / xhs / bilibili / youtube）｜画幅：16:9 或 9:16｜时长与场景
 
 ## 开头3秒
-<信息流竖屏必填：首 3 秒画面与钩子；横屏/非信息流可写豁免理由>
+<信息流竖屏必填：静音看前 3 秒，主角是谁、在发生什么、为什么看下去；横屏/非信息流可写豁免理由>
 
 ## 术语
 <核心专有名词、数据口径与出处>
@@ -45,7 +45,7 @@
 
 | 维度 | 标准默认值 | 覆盖 / 校验入口 |
 |---|---|---|
-| **帧率与 GOP** | AI 生成成片 **24fps**（常规档每 48 帧一个关键帧）；代码/HyperFrames 成片 **30fps**（常规档每 60 帧一个关键帧）；实拍剪辑跟随源片帧率。**防卡顿四红线**：① `24fps` 素材入 `30fps` 时间线或正向慢放（`setpts > 1.00`）严禁裸 `-vf fps=30` 硬复制帧，也严禁在大幅运动/慢放下用 `minterpolate=mi_mode=blend` 线性混叠（会产生欺骗一阶重复帧指标的双影顿挫），须用原生 `24fps` 时钟或光流补帧（如 RIFE，对内嵌重帧源片先做保时间戳去重）；② 严禁用 `tpad=stop_mode=clone` 或过短 `<video>` 尾帧定格凑时长；③ 静图缓推必走 CSS 浮点 `transform: scale()` 或浮点仿射亚像素插值（禁 FFmpeg `zoompan` 与整数 `crop(int(x))`） | `ffprobe`；`conform.py --strict-cadence`；`qa_motion.py --fail-on-issues` / `qa_delivery.py --fail-on-stutter` / `svideo.py verify --check-motion`（中心 ROI 四象限硬拦截）；在线流媒体允许 2–3s GOP（见 [delivery-and-qa.md](delivery-and-qa.md)） |
+| **帧率与 GOP** | AI 生成成片 **24fps**（常规档每 48 帧一个关键帧）；代码/HyperFrames 成片 **30fps**（常规档每 60 帧一个关键帧）；实拍剪辑跟随源片帧率。**防卡顿**：① `24fps` 素材入 `30fps` 时间线或正向慢放（`setpts > 1.00`）严禁裸 `-vf fps=30` 硬复制帧，也严禁在大幅运动/慢放下用 `minterpolate=mi_mode=blend` 线性混叠（会产生欺骗一阶重复帧指标的双影顿挫），须用原生 `24fps` 时钟或光流补帧（如 RIFE，对内嵌重帧源片先做保时间戳去重）；② 严禁用 `tpad=stop_mode=clone` 或过短 `<video>` 尾帧定格凑时长；③ 静图缓推必走 CSS 浮点 `transform: scale()` 或浮点仿射亚像素插值（禁 FFmpeg `zoompan` 与整数 `crop(int(x))`） | `ffprobe`；`conform.py --strict-cadence`；`qa_motion.py --fail-on-issues` / `qa_delivery.py --fail-on-stutter` / `svideo.py verify --check-motion`（中心 ROI 四象限硬拦截）；在线流媒体允许 2–3s GOP（见 [delivery-and-qa.md](delivery-and-qa.md)） |
 | **响度与真峰值** | 平台目标：通用/视频号 **−16 LUFS**，抖音/小红书 **−14 LUFS**；验收容差 **±1.0 LU**；门禁真峰值 **≤ −1.0 dBTP**（内部编码目标 **−1.5 dBTP**） | `profile.json → delivery.loudness`；`normalize_loudness.py` / `qa_delivery.py` |
 | **声音层级** | **人声领衔**：有旁白或对白时，配乐闪避居人声之下（通常低 16–22 dB）；**无人声段落按场景决定**：自然环境写实镜配乐居环境声之下或持平，情绪蒙太奇/片头片尾可由配乐领衔 | 最终靠真实试听核对相对电平与空间连续性 |
 | **竖屏安全区（1080×1920）** | 主体与信息排版区 **`x 120–940`**（左留 120px，右留 140px 避开平台交互栏）、**`y 250–1500`**；字幕底边硬上限 **`y ≤ 1600`** | `check_readability.py --strict-alignment`（各平台 UI 会变，不作官方安全区承诺） |
@@ -67,6 +67,6 @@
 
 ## 三、系列与批量扩展纪律
 
-1. **先立金样，再放量**：多集系列必须在第 1 集锁定横竖版式、片头片尾、调色、字幕字号、封面样式与音轨电平，后续集数逐项对齐金样，绝不每集各起炉灶。
+1. **先立金样，再放量**：第 1 集定下横竖版式、片头片尾、调色、字幕字号、封面样式与音轨电平，后续集数逐项对齐，观众才认得出是同一个系列。
 2. **批量前先跑无片预检**：多集 × 多画幅开工前，先用快速布局/时长预检（不出完整视频）过一遍全部目标集，提前拦截文字溢出与时长越界。
 3. **跨集横向验收**：交付前拼出全部目标集的片头、片尾与代表帧横向联系表，核对视觉与节奏一致性。

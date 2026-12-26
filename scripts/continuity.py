@@ -351,12 +351,14 @@ def estimate(data, takes=1, facts=None):
         model = shot.get("flow_model") or shot.get("model") or shot.get("backend") or shot.get("profile")
         sec = float(shot.get("seconds") or shot.get("duration") or shot.get("duration_s") or 0)
         res = str(shot.get("resolution") or "720p")
-        rate = next((r for r in (table.get(str(model)) or {}).get("credits") or []
-                     if r["resolution"] == res and (r.get("max_seconds") or math.inf) >= sec > 0), None)
-        if rate is None:
+        tiers = ((table.get(str(model)) or {}).get("credits") or {}).get(res) or []
+        if not tiers or not 0 < sec <= tiers[-1]["to_second"]:
             unknown.append(shot["id"])
-        else:
-            total += rate["per_second"] * sec * takes
+            continue
+        done = 0
+        for tier in tiers:  # only the seconds beyond a tier cost the higher rate
+            total += max(0, min(sec, tier["to_second"]) - done) * tier["per_second"] * takes
+            done = tier["to_second"]
     return total, unknown
 
 

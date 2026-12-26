@@ -1,14 +1,70 @@
 {
-  "about": "会变的模型信息只放这里。每条写来源和核验日期；过了 90 天或与页面不一致时，以页面为准并更新本表。",
+  "about": "会变的模型信息只放这里。每条写来源和核验日期；checked 为 null 表示沿用旧手册、没有重新核对。与页面不一致时以页面为准，并更新本表。",
+  "stale_after_days": 90,
   "models": {
     "omni-1.2": {
-      "name": "Google Flow · Omni 1.2 Flash",
-      "seconds": [3, 15],
-      "credits": [
-        {"resolution": "720p", "max_seconds": 10, "per_second": 3},
-        {"resolution": "720p", "max_seconds": 15, "per_second": 6},
-        {"resolution": "360p", "max_seconds": 10, "per_second": 1}
-      ]
-    }
+      "name": "Google Flow · Omni Flash 1.2",
+      "seconds": "3–10 秒；付费订阅 3–15 秒（文生、首尾帧、参考图、视频编辑）",
+      "resolution": "360p、720p 生成；1–10 秒免费放大到 1080p",
+      "references": "官方 API 提示指南写最多 6 张；网页端按页面提示",
+      "credits": {
+        "360p": [{"to_second": 10, "per_second": 1}, {"to_second": 15, "per_second": 2}],
+        "720p": [{"to_second": 10, "per_second": 3}, {"to_second": 15, "per_second": 6}]
+      },
+      "sources": ["https://support.google.com/flow/answer/16526234", "https://support.google.com/flow/answer/16352836", "https://runware.ai/docs/models/google-gemini-omni-flash-1-2/guides/prompting"],
+      "checked": "2026-12-26"
+    },
+    "veo-3.1-lite": {
+      "name": "Google Flow · Veo 3.1 Lite",
+      "seconds": "4、6、8 秒；参考图模式只有 8 秒",
+      "resolution": "720p",
+      "references": "支持首帧、首尾帧、参考图；不支持视频编辑和延长",
+      "flat_credits": "每条 10 积分，Ultra 5 积分；最高档 Ultra 的低优先级模式 0 积分",
+      "sources": ["https://support.google.com/flow/answer/16526234", "https://support.google.com/flow/answer/16352836"],
+      "checked": "2026-12-26"
+    },
+    "muse-video-2": {
+      "name": "Muse Video 2",
+      "seconds": "API 4–30 的整数秒，默认 10 秒；网页按可见选项",
+      "references": "@Image1 从 1 计数，区分大小写",
+      "sources": ["https://dev.meta.ai/docs/muse-video"],
+      "checked": "2026-12-26",
+      "unverified": "官方提示指南核对时无法打开"
+    },
+    "grok-imagine-video-1.5": {
+      "name": "Grok Imagine Video 1.5",
+      "seconds": "1–15 秒，默认 8 秒",
+      "resolution": "文生和图生最高 1080p，参考图模式最高 720p；默认 480p，要主动选",
+      "references": "支持首帧、尾帧、中间关键帧和参考图同用；旧 grok-imagine-video 不支持尾帧，参考图模式最长 10 秒",
+      "sources": ["https://docs.grok.com/developers/model-capabilities/video/generation"],
+      "checked": "2026-12-26"
+    },
+    "minimax-h3": {
+      "name": "MiniMax H3（开源权重）",
+      "seconds": "4–15 秒，24 fps；本机执行器按 17k+5 帧取整",
+      "resolution": "短边默认 768，另有 2K 重建模块；声音 32 kHz 立体声",
+      "references": "参考图 ≤9、视频 ≤3 段、音频 ≤3 段，合计 ≤12 个文件；首尾帧与多参考是两套权重",
+      "sources": ["https://github.com/MiniMax-AI/MiniMax-H3"],
+      "checked": "2026-12-26"
+    },
+    "kling-3.0-omni": {
+      "name": "可灵 3.0 Omni",
+      "seconds": "3–15 秒",
+      "references": "最多 7 张图；可另传 1 段 3–10 秒视频",
+      "sources": ["https://kling.ai/quickstart/klingai-video-3-omni-model-user-guide"],
+      "checked": "2026-12-26",
+      "unverified": "已有平台上线 4.0，规格未核对"
+    },
+    "seedance-2.0": {
+      "name": "Seedance 2.0",
+      "seconds": "最长 15 秒",
+      "references": "常见入口为图 ≤9、视频 ≤3 段且合计 ≤15 秒；2.5 版上限更高，以所用平台为准",
+      "sources": ["https://help.runwayml.com/hc/en-us/articles/50488490233363-Creating-with-Seedance-2-0"],
+      "checked": null,
+      "unverified": "只看到搜索摘要，没有读到官方规格正文"
+    },
+    "ltx-2.5": {"name": "LTX-2.5（开源权重）", "resolution": "原生带 48 kHz 声音", "sources": [], "checked": null},
+    "wan-2.2": {"name": "Wan 2.2（开源权重）", "resolution": "16 fps，无声", "sources": [], "checked": null},
+    "magi-2": {"name": "MAGI-2", "seconds": "约 6–10 秒", "sources": [], "checked": null}
   }
 }

@@ -20,7 +20,6 @@ Original project code and instructions are MIT. Adapted portions below retain th
 - [NumPy](https://numpy.org/) (BSD-3-Clause) and [Pillow](https://python-pillow.org/) (MIT-CMU); optional delivery QA and cover export.
 - [ManimGX](https://github.com/academa-labs/manimgx), optional STEM hybrid stage runtime (source MIT; prebuilt wheels include x264 under GPL-3.0-or-later; rendered MP4 outputs carry no copyleft restriction).
 - [KaTeX](https://github.com/KaTeX/KaTeX), MIT; optional project-local offline formula renderer.
-- [gflow-cli](https://github.com/ffroliva/gflow-cli) and [flow-mcp](https://github.com/ByteLandTechnology/flow-mcp), MIT; optional user-installed local automation tools for personal Google Flow web sessions (`references/ai-adapters.md`).
 
 ## Method-only credits
 
@@ -39,5 +38,12 @@ In v4.1.0, paragraph-level explainer staging (`references/explainer-motion.md`),
 - `Barty-Bart/motion-graphics` (`MIT`) — closed-form damped harmonic spring camera math, staggered text-swap anti-ghosting, hidden-scene font preloading, and `will-change: transform` scale-blur avoidance.
 - `heygen-com/hyperframes` & `heygen-com/hyperframes-community-skills` (`Apache-2.0`, methodology reference only) — quantized `stepEase` frame-stepping over smooth camera, timeline event-density dead-air gating, nested-wrapper velocity overlap, and no-idle-wobble discipline.
 - `Tejashmakwana/motionmaxxing` (`8c8ec0f`, `Apache-2.0`, methodology reference only) — seam handoff devices and objective static-stretch diagnostics.
+
+In v5.1.0, the shot card, continuity checks and repair log (`scripts/shot_card.py`, `scripts/continuity.py`, `references/shot-card.md`, `references/continuity.md`) and the new prompt hints were independently written, with conceptual inspiration from the following (no source files or prompt text are redistributed):
+
+- `raphaelbgr/ai-video-prompting` (`7c56aac4e289`, MIT) -- comparing neighbouring shots, keep/review/redo lists after a rewrite, the "tripod" wording hint, and watching the first three seconds muted.
+- `agbelemi/google-flow-scripting-skill` (`6e97dbb280c8`, MIT) -- reviewing a whole stretch as one storyboard sheet and flagging references to an earlier shot.
+- `uniqaiapp/video-director` (`ad6988e4a50e`, MIT) -- the idea of a small vocabulary for how cloth, liquid, hands and vehicles move.
+- DramaFlow (arXiv 2612.00084) and the public spark-video workflow -- recording what a finished clip really shows, and rejecting a clip on a single serious fault instead of an average score.
 
 No third-party media, prompts, music, or fonts are bundled.
