@@ -21,6 +21,22 @@ from typing import Any
 
 STATIC_KINDS = frozenset({"anim", "aha", "sting", "end", "card", "title", "slide", "overlay", "diagram"})
 STILL_ZOOM_SOURCES = frozenset({"ai_still", "still", "still_image_kenburns", "ken_burns", "photo_zoom"})
+STRICT_2PCT_DUP_RATIO = 0.02
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _resolve_profile_dup_ratio(profile_dir: str | None = None) -> float | None:
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from setup import profile as load_setup_profile
+        loaded = load_setup_profile(profile_dir)
+        val = (((loaded or {}).get("configuration") or {}).get("delivery") or {}).get("max_dup_ratio")
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and 0 < float(val) <= 1.0:
+            return float(val)
+    except Exception:
+        pass
+    return None
 
 
 def probe_video_geometry(video: Path) -> tuple[int, int, float]:
@@ -486,17 +502,27 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("video", type=Path, help="Rendered MP4 path to inspect")
     ap.add_argument("--timeline", type=Path, default=None, help="Optional timeline.json, production_plan.json, or EDL JSON v2")
-    ap.add_argument("--max-dup-ratio", type=float, default=0.14, help="Max interleaved duplicate-frame ratio in moving windows (default 0.14)")
+    ap.add_argument("--profile-dir", default=None, help="Optional profile directory (auto-discovered when omitted)")
+    ap.add_argument("--max-dup-ratio", type=float, default=None, help="Max interleaved duplicate-frame ratio in moving windows (default 0.14, or profile delivery.max_dup_ratio)")
+    ap.add_argument("--strict-2pct", action="store_true", help="Enforce strict <=2%% duplicate-frame threshold (max_dup_ratio=0.02)")
     ap.add_argument("--dup-thresh", type=float, default=0.10, help="Frame-to-frame ROI gray MAD duplicate threshold (default 0.10)")
     ap.add_argument("--still-zoom", action="store_true", help="Treat timeline-free clip as a still-image zoom (check zoompan staircase jitter)")
     ap.add_argument("--fail-on-issues", action="store_true", help="Exit 1 when any motion smoothness defect is found")
     ap.add_argument("--json", action="store_true", help="Print full JSON report")
     args = ap.parse_args(argv)
 
+    if args.strict_2pct:
+        eff_max_dup = STRICT_2PCT_DUP_RATIO
+    elif args.max_dup_ratio is not None:
+        eff_max_dup = float(args.max_dup_ratio)
+    else:
+        prof_dup = _resolve_profile_dup_ratio(args.profile_dir)
+        eff_max_dup = prof_dup if prof_dup is not None else 0.14
+
     res = audit_video_motion(
         args.video,
         timeline=args.timeline,
-        max_dup_ratio=args.max_dup_ratio,
+        max_dup_ratio=eff_max_dup,
         dup_thresh=args.dup_thresh,
         is_still_zoom=args.still_zoom,
     )

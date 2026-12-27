@@ -81,6 +81,21 @@ class CheckReadabilityTests(unittest.TestCase):
         self.assertIn('字号', kinds(run(30)))
         self.assertNotIn('字号', kinds(run(32)))
         self.assertIn('只算纹理', run(20)['notices'][0]['message'])
+        # aux role (notes/translations/IPA): >=20px passes cleanly, <20px (e.g. 15px) flags 字号 and blocks --strict-alignment
+        self.assertNotIn('字号', kinds(run(20, 'aux')))
+        self.assertNotIn('字号', kinds(run(21, 'annotation')))
+        aux_bad = run(15, 'aux')
+        self.assertIn('字号', kinds(aux_bad))
+        self.assertIn('20 px', aux_bad['notices'][0]['message'])
+        with tempfile.TemporaryDirectory() as d:
+            p_aux_bad = Path(d) / 'aux_15px.json'
+            p_aux_bad.write_text(json.dumps(tl(reads=[read('注释小字', 5, text_px=15, role='aux')]), ensure_ascii=False), encoding='utf-8')
+            r_strict = subprocess.run([sys.executable, str(CLI), str(p_aux_bad), '--strict-alignment', '--json'],
+                                      capture_output=True, text=True)
+            self.assertEqual(r_strict.returncode, 1)
+            r_advisory = subprocess.run([sys.executable, str(CLI), str(p_aux_bad), '--json'],
+                                        capture_output=True, text=True)
+            self.assertEqual(r_advisory.returncode, 0)
 
     def test_terms(self):
         brief = '## 观看情境\n成人 横屏\n\n## 术语\n提示词\n\n## 已认可组合\n无\n'

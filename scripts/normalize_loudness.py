@@ -156,6 +156,23 @@ def normalize_loudness(
             except (ValueError, KeyError, TypeError):
                 pass
 
+    src_dur = 0.0
+    src_fps = 30.0
+    src_ch = None
+    try:
+        pr = delivery.ffprobe_media(src)
+        src_dur = float((pr.get("format") or {}).get("duration") or 0.0)
+        vs = next((s for s in (pr.get("streams") or []) if s.get("codec_type") == "video"), None)
+        if vs is not None:
+            src_fps = delivery._detect_fps(vs) or 30.0
+        as_ = next((s for s in (pr.get("streams") or []) if s.get("codec_type") == "audio"), None)
+        if as_ is not None:
+            ch = int(as_.get("channels") or 0)
+            if ch in (1, 2):
+                src_ch = ch
+    except Exception:
+        pass
+
     cmd: List[str] = [
         "ffmpeg",
         "-hide_banner",
@@ -166,8 +183,8 @@ def normalize_loudness(
         "copy",          # 只动音轨, 画面零重编码
         "-af",
         audio_filter,
-        *delivery.audio_args(profile),
-        *delivery.MUX_ARGS,
+        *delivery.audio_args(profile, channels=src_ch),
+        *delivery.mux_args(src_dur, src_fps),
         "-shortest",
         str(out),
     ]

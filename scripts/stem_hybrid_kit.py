@@ -14,7 +14,13 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from typing import Iterable, Sequence
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import export_web_delivery as delivery  # noqa: E402
 
 # Unicode superscripts & subscripts that cause mismatched CJK font fallback in Chromium/SVG.
 UNICODE_SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ"
@@ -209,21 +215,30 @@ def check_manimgx_layout_output(
 # 3. ManimGX VFR -> CFR 30fps act normalization & concat planner
 # ---------------------------------------------------------------------------
 
+MAX_ACT_ROUNDING_GAP_S = 0.35
+
+
 def build_cfr_concat_plan(
     acts: Sequence[dict[str, object]],
     *,
     fps: int = 30,
-    pad_tail_s: float = 1.5,
+    pad_tail_s: float = 0.0,
     crf: int = 17,
     check_files_exist: bool = True,
 ) -> list[dict[str, object]]:
-    """Validate per-act ManimGX clip specs and build exact VFR->CFR ffmpeg normalize commands."""
+    """Validate per-act ManimGX clip specs and build exact VFR->CFR ffmpeg normalize commands.
+
+    Long tail freeze-padding (`tpad=stop_mode=clone` > 0.35s) is strictly forbidden so acts
+    never hide timeline shortfalls behind frozen frames (`TAIL_OR_MID_FREEZE`).
+    """
     if not isinstance(acts, Sequence) or len(acts) == 0:
         raise ValueError("acts 清单不能为空")
     if fps <= 0 or fps > 120:
         raise ValueError(f"非法帧率 fps={fps}")
-    if pad_tail_s < 0:
-        raise ValueError(f"pad_tail_s 不能为负数：{pad_tail_s}")
+    if pad_tail_s < 0 or pad_tail_s > MAX_ACT_ROUNDING_GAP_S:
+        raise ValueError(
+            f"pad_tail_s 必须在 [0, {MAX_ACT_ROUNDING_GAP_S}] 秒内（禁止用 tpad=clone 克隆定格凑时长）：{pad_tail_s}"
+        )
 
     seen_ids: set[str] = set()
     plan: list[dict[str, object]] = []
@@ -251,10 +266,7 @@ def build_cfr_concat_plan(
         if duration <= 0:
             raise ValueError(f"acts[{idx}] ({act_id}) duration 必须大于 0：{duration}")
 
-        vf = (
-            f"tpad=stop_mode=clone:stop_duration={pad_tail_s:.3f},"
-            f"fps={fps},trim=duration={duration:.6f},setpts=PTS-STARTPTS"
-        )
+        vf = f"fps={fps},trim=duration={duration:.6f},setpts=PTS-STARTPTS"
         plan.append({
             "id": act_id,
             "src": str(src_path),
@@ -269,62 +281,90 @@ def build_cfr_concat_plan(
 def normalize_and_concat_acts(
     acts: Sequence[dict[str, object]],
     output_mp4: Path,
-    work_dir: Path,
+    work_dir: Path | None = None,
     *,
     fps: int = 30,
-    pad_tail_s: float = 1.5,
+    pad_tail_s: float = 0.0,
     crf: int = 17,
 ) -> dict[str, object]:
     """Normalize ManimGX VFR clips to exact-duration CFR and concatenate losslessly."""
     plan = build_cfr_concat_plan(acts, fps=fps, pad_tail_s=pad_tail_s, crf=crf, check_files_exist=True)
-    work_dir.mkdir(parents=True, exist_ok=True)
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
+    own_tmp = tempfile.TemporaryDirectory(prefix="stem_acts_", dir=output_mp4.parent) if work_dir is None else None
+    eff_work = Path(own_tmp.name) if own_tmp is not None else Path(work_dir)
+    eff_work.mkdir(parents=True, exist_ok=True)
 
-    concat_entries: list[str] = []
-    results: list[dict[str, object]] = []
-    for entry in plan:
-        dst = work_dir / f"{entry['id']}.cfr.mp4"
+    try:
+        concat_entries: list[str] = []
+        results: list[dict[str, object]] = []
+        for entry in plan:
+            src_probe = subprocess.run(
+                [
+                    "ffprobe", "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of", "default=nw=1:nk=1",
+                    str(entry["src"]),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            src_dur = float(src_probe.stdout.strip())
+            target_dur = float(entry["duration"])
+            shortfall = target_dur - src_dur
+            if shortfall > MAX_ACT_ROUNDING_GAP_S:
+                raise ValueError(
+                    f"分幕 {entry['id']} 源视频时长 {src_dur:.3f}s 比目标时长 {target_dur:.3f}s 短 {shortfall:.3f}s "
+                    f"(> {MAX_ACT_ROUNDING_GAP_S}s 容差)；请修正分幕时间轴，禁止克隆尾帧凑时长"
+                )
+            vf_str = str(entry["vf"])
+            if shortfall > 0:
+                # Sub-0.35s VFR frame-boundary rounding only (below 0.40s freeze threshold)
+                vf_str = f"tpad=stop_mode=clone:stop_duration={shortfall + (1.0 / fps):.4f},{vf_str}"
+
+            dst = eff_work / f"{entry['id']}.cfr.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-i", str(entry["src"]),
+                    "-vf", vf_str,
+                    "-c:v", "libx264", "-crf", str(crf), "-preset", "veryfast",
+                    "-pix_fmt", "yuv420p", "-an",
+                    str(dst),
+                ],
+                check=True,
+            )
+            probe = subprocess.run(
+                [
+                    "ffprobe", "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of", "default=nw=1:nk=1",
+                    str(dst),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            actual = float(probe.stdout.strip())
+            concat_entries.append(f"file '{dst.resolve()}'")
+            results.append({
+                "id": entry["id"],
+                "target_duration": target_dur,
+                "actual_duration": round(actual, 3),
+                "cfr_mp4": str(dst),
+            })
+
+        concat_list = eff_work / "acts_concat.txt"
+        concat_list.write_text("\n".join(concat_entries) + "\n", encoding="utf-8")
         subprocess.run(
             [
                 "ffmpeg", "-y", "-loglevel", "error",
-                "-i", str(entry["src"]),
-                "-vf", str(entry["vf"]),
-                "-c:v", "libx264", "-crf", str(crf), "-preset", "veryfast",
-                "-pix_fmt", "yuv420p", "-an",
-                str(dst),
+                "-f", "concat", "-safe", "0", "-i", str(concat_list),
+                "-c", "copy", "-movflags", "+faststart",
+                str(output_mp4),
             ],
             check=True,
         )
-        probe = subprocess.run(
-            [
-                "ffprobe", "-v", "error",
-                "-show_entries", "format=duration",
-                "-of", "default=nw=1:nk=1",
-                str(dst),
-            ],
-            capture_output=True, text=True, check=True,
-        )
-        actual = float(probe.stdout.strip())
-        concat_entries.append(f"file '{dst.resolve()}'")
-        results.append({
-            "id": entry["id"],
-            "target_duration": entry["duration"],
-            "actual_duration": round(actual, 3),
-            "cfr_mp4": str(dst),
-        })
-
-    concat_list = work_dir / "acts_concat.txt"
-    concat_list.write_text("\n".join(concat_entries) + "\n", encoding="utf-8")
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-loglevel", "error",
-            "-f", "concat", "-safe", "0", "-i", str(concat_list),
-            "-c", "copy", "-movflags", "+faststart",
-            str(output_mp4),
-        ],
-        check=True,
-    )
-    return {"output_mp4": str(output_mp4), "acts": results}
+        return {"output_mp4": str(output_mp4), "acts": results}
+    finally:
+        if own_tmp is not None:
+            own_tmp.cleanup()
 
 
 # ---------------------------------------------------------------------------
@@ -362,6 +402,42 @@ def build_overlay_filter(
     )
 
 
+def _resolve_composite_audio_args(
+    audio_path: Path | None,
+    profile: str,
+    *,
+    dry_run: bool,
+) -> list[str]:
+    """Return `-an`, `-c:a copy` (only for verified 48kHz compliant AAC), or `delivery.audio_args()`."""
+    if audio_path is None:
+        return ["-an"]
+    prof = delivery.PROFILES[profile]
+    if prof.strip_audio:
+        return ["-an"]
+    ext = audio_path.suffix.lower()
+    if dry_run:
+        if ext in {".m4a", ".aac", ".mp4"}:
+            return ["-c:a", "copy"]
+        return delivery.audio_args(profile)
+
+    probe = delivery.ffprobe_media(audio_path)
+    a = next((s for s in (probe.get("streams") or []) if s.get("codec_type") == "audio"), None)
+    if a is None:
+        raise ValueError(f"音轨文件中未找到有效音频流：{audio_path}")
+    sr = int(a.get("sample_rate") or 0)
+    ch = int(a.get("channels") or 1)
+    ac_norm = 2 if ch >= 2 else 1
+    kbps = round(int(a.get("bit_rate") or 0) / 1000.0, 1) if a.get("bit_rate") else 0.0
+    if (
+        ext in {".m4a", ".aac", ".mp4"}
+        and a.get("codec_name") == "aac"
+        and sr == 48000
+        and 0 < kbps <= prof.max_audio_kbps
+    ):
+        return ["-c:a", "copy"]
+    return delivery.audio_args(profile, channels=ac_norm)
+
+
 def composite_hybrid(
     *,
     shell_mp4: Path,
@@ -373,13 +449,15 @@ def composite_hybrid(
     offset: tuple[int, int] = (72, 112),
     start_s: float = 0.0,
     end_s: float = 10.0,
-    crf: int = 24,
-    maxrate: str = "1400k",
-    bufsize: str = "2800k",
-    gop: int = 60,
+    profile: str = "speech",
+    fps: float = 30.0,
+    duration: float | None = None,
+    preset: str = "slow",
     dry_run: bool = False,
 ) -> dict[str, object]:
     """Build or run the ffmpeg command compositing a ManimGX stage onto a HyperFrames brand shell."""
+    if profile not in delivery.PROFILES:
+        raise ValueError(f"未知交付档位：{profile}")
     fc = build_overlay_filter(
         shell_size=shell_size,
         stage_size=stage_size,
@@ -387,6 +465,8 @@ def composite_hybrid(
         start_s=start_s,
         end_s=end_s,
     )
+    eff_fps = float(fps)
+    eff_dur = float(duration) if (duration is not None and duration > 0) else float(end_s)
     if not dry_run:
         if not shell_mp4.is_file():
             raise FileNotFoundError(f"缺少外壳视频：{shell_mp4}")
@@ -394,28 +474,36 @@ def composite_hybrid(
             raise FileNotFoundError(f"缺少中央舞台视频：{stage_mp4}")
         if audio_path is not None and not audio_path.is_file():
             raise FileNotFoundError(f"缺少音轨文件：{audio_path}")
+        sh_probe = delivery.ffprobe_media(shell_mp4)
+        sh_v = next((s for s in (sh_probe.get("streams") or []) if s.get("codec_type") == "video"), None)
+        if sh_v is not None:
+            detected_fps = delivery._detect_fps(sh_v)
+            if detected_fps > 0:
+                eff_fps = detected_fps
+        sh_dur = float((sh_probe.get("format") or {}).get("duration") or 0.0)
+        if sh_dur > 0:
+            eff_dur = sh_dur
 
     cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(shell_mp4), "-i", str(stage_mp4)]
     if audio_path is not None:
         cmd += ["-i", str(audio_path)]
     cmd += ["-filter_complex", fc, "-map", "[vout]"]
-    if audio_path is not None:
+    if audio_path is not None and not delivery.PROFILES[profile].strip_audio:
         cmd += ["-map", "2:a:0"]
-    cmd += [
-        "-c:v", "libx264", "-preset", "medium", "-profile:v", "high", "-level:v", "4.2",
-        "-pix_fmt", "yuv420p", "-crf", str(crf), "-maxrate", maxrate, "-bufsize", bufsize,
-        "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
-    ]
-    if audio_path is not None:
-        cmd += ["-c:a", "copy"]
-    else:
-        cmd += ["-an"]
-    cmd += ["-movflags", "+faststart+use_metadata_tags", "-chunk_duration", "500000", "-shortest", str(output_mp4)]
+    cmd += delivery.video_args(profile, eff_fps, preset=preset, duration=eff_dur)
+    cmd += _resolve_composite_audio_args(audio_path, profile, dry_run=dry_run)
+    cmd += [*delivery.mux_args(eff_dur, eff_fps), "-shortest", str(output_mp4)]
 
     if not dry_run:
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(cmd, check=True)
-    return {"filter_complex": fc, "command": cmd, "output_mp4": str(output_mp4), "dry_run": dry_run}
+    return {
+        "filter_complex": fc,
+        "command": cmd,
+        "output_mp4": str(output_mp4),
+        "profile": profile,
+        "dry_run": dry_run,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -560,21 +648,25 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     p_cat = sub.add_parser("concat-acts", help="Normalize VFR ManimGX act clips to CFR and concatenate.")
     p_cat.add_argument("manifest", help="JSON file with list of {id, src, duration}.")
-    p_cat.add_argument("-o", "--output", required=True, help="Output merged central stage MP4.")
-    p_cat.add_argument("--work-dir", required=True, help="Directory for normalized CFR act clips.")
+    p_cat.add_argument("-o", "--output", "--out", dest="output", required=True, help="Output merged central stage MP4.")
+    p_cat.add_argument("--work-dir", default=None, help="Optional directory for normalized CFR act clips.")
     p_cat.add_argument("--fps", type=int, default=30)
     p_cat.add_argument("--dry-run", action="store_true")
 
     p_comp = sub.add_parser("composite", help="Overlay central ManimGX stage onto HyperFrames brand shell.")
     p_comp.add_argument("--shell", required=True, help="Brand shell MP4 (e.g. 1920x1080).")
     p_comp.add_argument("--stage", required=True, help="Central STEM stage MP4 (e.g. 1776x748).")
-    p_comp.add_argument("--audio", help="Optional normalized AAC/M4A audio track.")
-    p_comp.add_argument("-o", "--output", required=True, help="Output composite MP4.")
+    p_comp.add_argument("--audio", help="Optional normalized WAV/AAC/M4A audio track.")
+    p_comp.add_argument("-o", "--output", "--out", dest="output", required=True, help="Output composite MP4.")
     p_comp.add_argument("--shell-size", type=_parse_size, default=(1920, 1080))
     p_comp.add_argument("--stage-size", type=_parse_size, default=(1776, 748))
     p_comp.add_argument("--offset", type=_parse_offset, default=(72, 112))
-    p_comp.add_argument("--start", type=float, required=True, help="Stage start time (s) on shell timeline.")
-    p_comp.add_argument("--end", type=float, required=True, help="Stage end time (s) on shell timeline.")
+    p_comp.add_argument("--x", type=int, default=None, help="Optional X offset overriding --offset.")
+    p_comp.add_argument("--y", type=int, default=None, help="Optional Y offset overriding --offset.")
+    p_comp.add_argument("--start", type=float, default=0.0, help="Stage start time (s) on shell timeline.")
+    p_comp.add_argument("--end", type=float, default=None, help="Stage end time (s) on shell timeline.")
+    p_comp.add_argument("--profile", choices=sorted(delivery.PROFILES), default="speech")
+    p_comp.add_argument("--preset", choices=("fast", "medium", "slow"), default="slow")
     p_comp.add_argument("--dry-run", action="store_true")
 
     p_tempo = sub.add_parser("tune-tempo", help="Adjust per-speaker voice pacing losslessly via FFmpeg atempo.")
@@ -629,11 +721,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                 plan = build_cfr_concat_plan(acts_data, fps=args.fps, check_files_exist=False)
                 print(json.dumps({"dry_run": True, "acts": plan}, ensure_ascii=False, indent=2))
                 return 0
-            res = normalize_and_concat_acts(acts_data, Path(args.output), Path(args.work_dir), fps=args.fps)
+            wdir = Path(args.work_dir) if args.work_dir else None
+            res = normalize_and_concat_acts(acts_data, Path(args.output), wdir, fps=args.fps)
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0
 
         if args.cmd == "composite":
+            eff_offset = (
+                args.x if args.x is not None else args.offset[0],
+                args.y if args.y is not None else args.offset[1],
+            )
+            eff_end = args.end
+            if eff_end is None:
+                if args.dry_run:
+                    raise ValueError("--dry-run 模式下必须提供 --end")
+                sh_p = delivery.ffprobe_media(Path(args.shell))
+                eff_end = float((sh_p.get("format") or {}).get("duration") or 0.0)
             res = composite_hybrid(
                 shell_mp4=Path(args.shell),
                 stage_mp4=Path(args.stage),
@@ -641,9 +744,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 output_mp4=Path(args.output),
                 shell_size=args.shell_size,
                 stage_size=args.stage_size,
-                offset=args.offset,
+                offset=eff_offset,
                 start_s=args.start,
-                end_s=args.end,
+                end_s=float(eff_end),
+                profile=args.profile,
+                preset=args.preset,
                 dry_run=args.dry_run,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))

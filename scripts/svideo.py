@@ -251,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--video", type=Path, default=None, help="Verify final rendered MP4 decode, dimensions, and audio presence")
     p_ver.add_argument("--plan", type=Path, default=None, help="Optional production_plan.json to check sound_mode against --video")
     p_ver.add_argument("--check-motion", action="store_true", help="Run four-quadrant center-ROI motion smoothness gate on --video")
+    p_ver.add_argument("--strict-2pct", action="store_true", help="Enforce <=2%% duplicate-frame ratio threshold when --check-motion is active")
     p_ver.add_argument("--region", choices=("cn", "global"), default="cn")
     p_ver.add_argument("--unit-dir", type=Path, default=None)
     p_ver.add_argument("--dispatch-manifest", type=Path, default=None)
@@ -394,25 +395,17 @@ def main(argv: list[str] | None = None) -> int:
             rough_mp4 = work_root / "_rough_assembled.mp4"
             if rough_mp4.exists():
                 rough_mp4.unlink()
+            apply_ovl = bool((args.apply_overlays or edl["overlay_tracks"]) and edl["overlay_tracks"])
             with contextlib.redirect_stdout(sys.stderr):
                 assemble_edl.assemble(
                     str(args.out_edl.resolve()),
                     audio_path=args.audio_file,
                     output_path=str(rough_mp4),
-                    audio_mode=args.audio_mode, profile="master" if edl["overlay_tracks"] else args.delivery_profile,
+                    audio_mode=args.audio_mode,
+                    profile=args.delivery_profile,
+                    apply_overlays=apply_ovl,
                 )
             cur_video = rough_mp4
-
-            if (args.apply_overlays or edl["overlay_tracks"]) and edl["overlay_tracks"]:
-                ovl_mp4 = work_root / "_with_overlays.mp4"
-                if ovl_mp4.exists():
-                    ovl_mp4.unlink()
-                with contextlib.redirect_stdout(sys.stderr):
-                    ro.apply_sparse_overlays(
-                        cur_video, edl["overlay_tracks"], ovl_mp4, profile=args.delivery_profile,
-                        width=int(edl["metadata"]["width"]), height=int(edl["metadata"]["height"]),
-                    )
-                cur_video = ovl_mp4
 
             if args.narration and args.narration.is_file():
                 # Pull resolved BGM + timed SFX cues from edl['audio_buses']
@@ -528,7 +521,8 @@ def main(argv: list[str] | None = None) -> int:
                     report["ok"] = False
                 if args.check_motion:
                     import qa_motion
-                    m_res = qa_motion.audit_video_motion(args.video, timeline=plan_data or edl_data)
+                    m_kw = {"max_dup_ratio": 0.02} if args.strict_2pct else {}
+                    m_res = qa_motion.audit_video_motion(args.video, timeline=plan_data or edl_data, **m_kw)
                     report["checks"]["motion"] = m_res
                     if not m_res["ok"]:
                         report["ok"] = False

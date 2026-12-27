@@ -123,14 +123,16 @@ class CfrAndOverlayPlannerTests(unittest.TestCase):
             check_files_exist=False,
         )
         self.assertEqual(len(plan), 2)
-        self.assertIn("tpad=stop_mode=clone", plan[0]["vf"])
+        self.assertNotIn("tpad=stop_mode=clone", plan[0]["vf"])
         self.assertIn("fps=30,trim=duration=31.149000", plan[0]["vf"])
 
-        # Anti-examples & empty inputs must be rejected.
+        # Anti-examples & empty inputs must be rejected (including >0.35s tail freeze padding).
         with self.assertRaises(ValueError):
             shk.build_cfr_concat_plan([], check_files_exist=False)
         with self.assertRaises(ValueError):
             shk.build_cfr_concat_plan([{"id": "a1", "src": "a1.mp4", "duration": 0}], check_files_exist=False)
+        with self.assertRaises(ValueError):
+            shk.build_cfr_concat_plan([{"id": "a1", "src": "a1.mp4", "duration": 5}], pad_tail_s=1.5, check_files_exist=False)
         with self.assertRaises(ValueError):
             shk.build_cfr_concat_plan(
                 [{"id": "dup", "src": "a.mp4", "duration": 5}, {"id": "dup", "src": "b.mp4", "duration": 5}],
@@ -156,7 +158,7 @@ class CfrAndOverlayPlannerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "时间窗口"):
             shk.build_overlay_filter(shell_size=(1920, 1080), stage_size=(1776, 748), offset=(72, 112), start_s=10, end_s=10)
 
-    def test_cli_composite_dry_run(self):
+    def test_cli_composite_dry_run_and_real_wav_encode(self):
         r = subprocess.run(
             [
                 sys.executable, str(SCRIPT), "composite",
@@ -174,6 +176,60 @@ class CfrAndOverlayPlannerTests(unittest.TestCase):
         self.assertTrue(data["dry_run"])
         self.assertIn("overlay=x=72:y=112", data["filter_complex"])
         self.assertIn("-chunk_duration", data["command"])
+
+        # WAV input in dry-run must encode to 48kHz AAC (never `-c:a copy`!)
+        r_wav = subprocess.run(
+            [
+                sys.executable, str(SCRIPT), "composite",
+                "--shell", "shell.mp4", "--stage", "stage.mp4",
+                "--x", "120", "--y", "160",
+                "--audio", "mix.wav", "--out", "out.mp4",
+                "--start", "0.5", "--end", "12.0", "--dry-run",
+            ],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r_wav.returncode, 0, r_wav.stderr)
+        wav_cmd = json.loads(r_wav.stdout)["command"]
+        self.assertIn("overlay=x=120:y=160", json.loads(r_wav.stdout)["filter_complex"])
+        self.assertIn("aac", wav_cmd)
+        self.assertNotIn("copy", wav_cmd[wav_cmd.index("-c:a") : wav_cmd.index("-c:a") + 2])
+
+        # Real physical composite with 24kHz WAV produces valid 48kHz AAC MP4 & rejects short act clip
+        import export_web_delivery as ewd
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            shell = tdp / "shell.mp4"
+            stage = tdp / "stage.mp4"
+            wav = tdp / "mix.wav"
+            out = tdp / "final.mp4"
+            subprocess.run([
+                "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=white:size=1920x1080:rate=30:duration=2.5",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(shell),
+            ], check=True)
+            subprocess.run([
+                "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1776x748:rate=30:duration=2.0",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(stage),
+            ], check=True)
+            subprocess.run([
+                "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=24000:duration=2.5",
+                "-c:a", "pcm_s16le", str(wav),
+            ], check=True)
+            shk.composite_hybrid(
+                shell_mp4=shell, stage_mp4=stage, audio_path=wav, output_mp4=out,
+                start_s=0.2, end_s=2.2, profile="speech", preset="fast",
+            )
+            errs, metrics = ewd.check_delivery_spec(out, profile_name="speech")
+            self.assertEqual(errs, [], f"composite_hybrid output failed delivery spec: {errs}")
+            self.assertEqual(metrics["audio_codec"], "aac")
+            self.assertEqual(metrics["sample_rate"], 48000)
+
+            # Negative: act clip 1.0s shorter than target duration must raise ValueError (no freeze padding)
+            with self.assertRaisesRegex(ValueError, "禁止克隆尾帧"):
+                shk.normalize_and_concat_acts(
+                    [{"id": "short_act", "src": str(stage), "duration": 3.2}],
+                    tdp / "merged.mp4",
+                    tdp / "work",
+                )
 
 
 class VoiceTempoAndMoovCompactionTests(unittest.TestCase):

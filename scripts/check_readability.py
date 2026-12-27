@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""可读性提示检查：字幕读速／时长／行数、屏幕文字停留、字号、术语出现。
+"""可读性检查：字幕读速／时长／行数、屏幕文字停留、字号（含辅助字 aux>=20px）、术语出现、对齐与重叠。
 
-全部是提示级，不拦截：正常运行退出码为 0；输入读不了或不是 JSON 时退出码为 2。
+默认模式为提示级（正常运行退出码为 0；输入读不了或不是 JSON 时退出码为 2）；
+加 --strict-alignment 时，命中高亮子串、句引用、卡片溢出、安全区、文字重叠、注音词上屏或字号不达标将返回退出码 1。
 用法：python3 check_readability.py timeline.json [--brief brief.md]
-      [--audience adult|learners] [--profile-dir 目录] [--film N] [--json]
+      [--audience adult|learners] [--profile-dir 目录] [--film N] [--strict-alignment] [--json]
 读速上限可由 profile 的 delivery.caption_cps（default／learners）覆盖。
 """
 import argparse
@@ -23,8 +24,10 @@ HOLD_MIN_SECONDS = 1.5                              # 停留公式：max(1.5, �
 HOLD_CHARS_PER_SECOND = 4.5  # 屏幕文字的阅读速度（字/秒），比字幕读速慢：观众同时要看画面
 HOLD_PAD_SECONDS = 1.5       # 文字出现后找到它、开始读的反应时间
 FONT_BASE_SHORT_SIDE = 1080                         # 字号按短边 1080 换算
-FONT_MIN_PX = {'hook': 84, 'term': 48, 'cta': 48, None: 32}
-FONT_TEXTURE_PX = 24                                # <24 只算纹理
+FONT_MIN_PX = {'hook': 84, 'term': 48, 'cta': 48, 'aux': 20, None: 32}
+AUX_ROLE_ALIASES = frozenset({'aux', 'note', 'annotation', 'phonetic', 'gloss', 'citation'})
+FONT_TEXTURE_PX = 24                                # 非 aux 角色 <24 只算纹理
+STRICT_BLOCKING_KINDS = frozenset({'高亮子串', '句引用', '卡片溢出', '安全区', '文字重叠', '注音词上屏', '字号'})
 PORTRAIT_SAFE_X = (120, 940)                        # 9:16 竖版全面屏左右防裁切 + 右侧互动栏安全区（基于 1080 宽）
 PORTRAIT_SAFE_Y_MAX = 1600                          # 9:16 竖版底部账号/文案遮挡上限（基于 1920 高）
 CARD_EXPLAIN_MAX_CHARS = 56                         # 竖版知识/释义卡片单条说明建议字数上限（防折行溢出）
@@ -128,7 +131,38 @@ def required_hold(n):
     return max(HOLD_MIN_SECONDS, n / HOLD_CHARS_PER_SECOND + HOLD_PAD_SECONDS)
 
 
-def check_reads(shots, canvas):
+def _canon_font_role(raw_role):
+    if not isinstance(raw_role, str):
+        return None
+    low = raw_role.strip().lower()
+    if low in AUX_ROLE_ALIASES:
+        return 'aux'
+    if low in ('hook', 'term', 'cta'):
+        return low
+    return None
+
+
+def _check_font_px(px, raw_role, short, at, target, out):
+    if px is None or not short:
+        return
+    norm = px * FONT_BASE_SHORT_SIDE / short
+    role = _canon_font_role(raw_role)
+    if role == 'aux':
+        if norm < FONT_MIN_PX['aux'] - EPS:
+            out.append(_notice(
+                at, target, '字号',
+                f'字号换算到 1080 基准为 {norm:.0f} px，辅助正文（aux）至少需要 {FONT_MIN_PX["aux"]} px'
+                f'（低于 {FONT_MIN_PX["aux"]} px 在 yuv420p 与移动端视口下易发糊）。',
+            ))
+    elif norm < FONT_TEXTURE_PX - EPS:
+        out.append(_notice(at, target, '字号',
+            f'字号换算到 1080 基准为 {norm:.0f} px，低于 {FONT_TEXTURE_PX}，只算纹理，不能当作要读的字。'))
+    elif norm < FONT_MIN_PX[role] - EPS:
+        out.append(_notice(at, target, '字号',
+            f'字号换算到 1080 基准为 {norm:.0f} px，{role or "正文"}建议至少 {FONT_MIN_PX[role]} px。'))
+
+
+def check_reads(shots, canvas, extra_texts=None):
     out = []
     short = None
     if (isinstance(canvas, (list, tuple)) and len(canvas) == 2
@@ -154,17 +188,19 @@ def check_reads(shots, canvas):
                     out.append(_notice(reveal, target, '停留',
                         f'屏幕文字 {n} 字，完全显示后只停留 {have:.2f} 秒，按公式应有 {need:.1f} 秒。'
                         f'建议延长到 {need:.1f} 秒或精简文字。'))
-            px = _num(r.get('text_px'))
-            if px is not None and short:
-                norm = px * FONT_BASE_SHORT_SIDE / short
-                role = r.get('role') if r.get('role') in ('hook', 'term', 'cta') else None
-                at = s if s is not None else reveal
-                if norm < FONT_TEXTURE_PX - EPS:
-                    out.append(_notice(at, target, '字号',
-                        f'字号换算到 1080 基准为 {norm:.0f} px，低于 {FONT_TEXTURE_PX}，只算纹理，不能当作要读的字。'))
-                elif norm < FONT_MIN_PX[role] - EPS:
-                    out.append(_notice(at, target, '字号',
-                        f'字号换算到 1080 基准为 {norm:.0f} px，{role or "正文"}建议至少 {FONT_MIN_PX[role]} px。'))
+            px = _num(r.get('text_px') if r.get('text_px') is not None else r.get('font_px'))
+            at = s if s is not None else reveal
+            _check_font_px(px, r.get('role'), short, at, target, out)
+    if isinstance(extra_texts, list):
+        for idx, item in enumerate(extra_texts, 1):
+            if not isinstance(item, dict):
+                continue
+            px = _num(item.get('text_px') if item.get('text_px') is not None else item.get('font_px'))
+            if px is None:
+                continue
+            tid = str(item.get('id') or f'text{idx}')
+            at = _num(item.get('from') if item.get('from') is not None else item.get('start'))
+            _check_font_px(px, item.get('role'), short, at, tid, out)
     return out
 
 
@@ -500,9 +536,10 @@ def run(timeline, brief_text=None, audience=None, limits=None, film=None):
     events = timeline.get('events') if isinstance(timeline, dict) else None
     shots = timeline.get('shots') if isinstance(timeline, dict) else None
     canvas = timeline.get('canvas') if isinstance(timeline, dict) else None
+    texts = timeline.get('texts') if isinstance(timeline, dict) else None
     notices = (
         check_captions(events, aud, limits)
-        + check_reads(shots, canvas)
+        + check_reads(shots, canvas, extra_texts=texts)
         + check_script_alignment(timeline)
         + check_text_overlaps(timeline)
         + check_phonetic_leak(timeline)
@@ -521,7 +558,7 @@ def main(argv=None):
     ap.add_argument('--profile-dir')
     ap.add_argument('--film', type=int, help='系列制作单里只核对第 N 条的术语')
     ap.add_argument('--strict-alignment', action='store_true',
-                    help='若命中高亮子串、句引用或卡片溢出对齐问题则返回退出码 1（用于批产前置闸门）')
+                    help='若命中高亮子串、句引用、卡片溢出、安全区、文字重叠、注音词上屏或字号问题则返回退出码 1（用于批产前置闸门）')
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args(argv)
     try:
@@ -558,7 +595,7 @@ def main(argv=None):
             at = '--' if n['at'] is None else f"{n['at']:.2f}s"
             print(f"[{at}] {n['target']} {n['kind']}：{n['message']}")
         print(f"共 {res['count']} 条提示（提示级，不拦截）。")
-    if a.strict_alignment and any(n['kind'] in ('高亮子串', '句引用', '卡片溢出', '安全区', '文字重叠', '注音词上屏') for n in res['notices']):
+    if a.strict_alignment and any(n['kind'] in STRICT_BLOCKING_KINDS for n in res['notices']):
         return 1
     return 0
 

@@ -224,11 +224,17 @@ def conform_clip(
     badge_text: str = "",
     ai_disclosure_note: str = "",
     hw_encode: bool = False,
+    draft_preview: bool = False,
     head_buffer_frames: int = 4,
     strict_cadence: bool = False,
     slot_duration_s: float | None = None,
 ) -> dict[str, Any]:
     """Conform a clip to strict CFR, BT.709 tv range, start_time=0, physically verified mute/badge/metadata."""
+    if hw_encode and not draft_preview:
+        raise ValueError(
+            "HW_ENCODE_FORBIDDEN_FOR_DELIVERY: hardware encoder (--hw-encode / h264_videotoolbox) "
+            "is prohibited for production conform; pass draft_preview=True (--draft-preview) only for local scratch previews"
+        )
     source = Path(source).resolve()
     output = Path(output).resolve()
     info = probe_video(source)
@@ -283,7 +289,9 @@ def conform_clip(
 
         vcodec = "h264_videotoolbox" if hw_encode else "libx264"
         cmd.extend(["-c:v", vcodec])
-        if not hw_encode:
+        if hw_encode:
+            cmd.extend(["-metadata", "draft_preview_only=1"])
+        else:
             cmd.extend(["-preset", "medium", "-crf", "16", "-bf", "0"])
         if ai_disclosure_note.strip():
             cmd.extend(["-metadata", f"comment={ai_disclosure_note.strip()}"])
@@ -291,7 +299,7 @@ def conform_clip(
             "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
             "-g", str(fps), "-keyint_min", str(fps),
             "-avoid_negative_ts", "make_zero", "-video_track_timescale", "90000",
-            "-movflags", "+faststart",
+            "-chunk_duration", "500000", "-movflags", "+faststart+use_metadata_tags",
             str(output),
         ])
 
@@ -328,6 +336,7 @@ def conform_plan(
     out_dir: Path,
     *,
     hw_encode: bool = False,
+    draft_preview: bool = False,
     subtle_grain: bool = False,
 ) -> dict[str, Any]:
     """Batch-conform EVERY shot in a production plan into independent per-shot CFR clips.
@@ -336,6 +345,11 @@ def conform_plan(
     disclosure metadata, verifies disk hashes & ffprobe audio absence, and mutates shot
     `fulfillment` with verified fields ready for `rights.enforce_plan_rights()` + `compile_edl`.
     """
+    if hw_encode and not draft_preview:
+        raise ValueError(
+            "HW_ENCODE_FORBIDDEN_FOR_DELIVERY: hardware encoder (--hw-encode / h264_videotoolbox) "
+            "is prohibited for production conform; pass draft_preview=True (--draft-preview) only for local scratch previews"
+        )
     import production_plan as pp
     import rights as rmod
 
@@ -382,6 +396,7 @@ def conform_plan(
             badge_text=badge,
             ai_disclosure_note=ai_note,
             hw_encode=hw_encode,
+            draft_preview=draft_preview,
             slot_duration_s=(float(ff["concat_slot_s"]) if ff.get("concat_slot_s") is not None else None),
         )
         ff.update({
@@ -413,7 +428,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ai-disclosure", default="")
     ap.add_argument("--grain", action="store_true")
     ap.add_argument("--allow-slowmo", action="store_true")
-    ap.add_argument("--hw-encode", action="store_true")
+    ap.add_argument("--hw-encode", action="store_true", help="Scratch hardware encode (requires --draft-preview; stamps draft_preview_only=1)")
+    ap.add_argument("--draft-preview", action="store_true", help="Acknowledge scratch preview output not suitable for final delivery")
     ap.add_argument("--strict-cadence", action="store_true", help="Fail closed when upsampling lower fps (e.g. 24->30fps) via naive frame duplication")
     ap.add_argument("--slot-duration-s", type=float, default=None, help="Fixed slot duration in seconds for multi-shot concatenated reels (e.g. 10.0)")
     args = ap.parse_args(argv)
@@ -427,6 +443,7 @@ def main(argv: list[str] | None = None) -> int:
         badge_text=args.badge,
         ai_disclosure_note=args.ai_disclosure,
         hw_encode=args.hw_encode,
+        draft_preview=args.draft_preview,
         strict_cadence=args.strict_cadence,
         slot_duration_s=args.slot_duration_s,
     )

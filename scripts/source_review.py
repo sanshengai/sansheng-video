@@ -16,7 +16,13 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+import sys
 from typing import Any
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import export_web_delivery as delivery  # noqa: E402
 
 NON_VISUAL_EVIDENCE = ("caption", "ocr", "metadata", "archive_record", "official_press")
 VISUAL_EVIDENCE = ("visual", "vlm_visual", "human_visual", "contact_sheet")
@@ -223,38 +229,109 @@ def render_photo_ken_burns(
     height: int = 1080,
     fps: int = 30,
     zoom_end: float = 1.08,
+    profile: str = "drama",
+    allow_upscale: bool = False,
 ) -> Path:
-    """Turn a verified real historical/archival photograph into a smooth subtle slow-push CFR clip."""
+    """Turn a verified real historical/archival photograph into a smooth sub-pixel slow-push CFR clip.
+
+    Uses floating-point bicubic affine sampling piped directly into `delivery.video_args()` (never
+    FFmpeg integer-pixel `zoompan` or `-bf 0`), and enforces `src_width >= round(width * zoom_end)`
+    by default so Pan & Zoom clips never blur low-resolution source images.
+    """
+    from PIL import Image
+
     image_path = Path(image_path).resolve()
     out_mp4 = Path(out_mp4).resolve()
     if not image_path.is_file():
         raise FileNotFoundError(f"Historical photo not found: {image_path}")
     if duration_s <= 0.2:
         raise ValueError("duration_s must be > 0.2")
+    if width <= 0 or height <= 0 or width % 2 != 0 or height % 2 != 0:
+        raise ValueError(f"width/height must be positive even integers, got {width}x{height}")
+    if fps <= 0 or fps > 120:
+        raise ValueError(f"fps must be in (0, 120], got {fps}")
+    if zoom_end < 1.0 or zoom_end > 2.5:
+        raise ValueError(f"zoom_end must be in [1.0, 2.5], got {zoom_end}")
+    if profile not in delivery.PROFILES:
+        raise ValueError(f"Unknown delivery profile: {profile}")
+
+    im = Image.open(image_path).convert("RGB")
+    src_w, src_h = im.size
+    min_src_w = int(round(width * zoom_end))
+    min_src_h = int(round(height * zoom_end))
+    if not allow_upscale and (src_w < min_src_w or src_h < min_src_h):
+        raise ValueError(
+            f"Source photo {src_w}x{src_h} is smaller than required {min_src_w}x{min_src_h} "
+            f"for {width}x{height} @ {zoom_end:.2f}x sub-pixel push (use a higher-res archival scan "
+            "or pass allow_upscale=True explicitly)"
+        )
+
+    # Fit/crop source to exact target aspect ratio at full oversampled resolution (>= min_src_w x min_src_h)
+    target_ar = width / float(height)
+    if src_w < min_src_w or src_h < min_src_h:
+        scale_up = max(min_src_w / float(src_w), min_src_h / float(src_h))
+        im = im.resize(
+            (max(min_src_w, int(round(src_w * scale_up))), max(min_src_h, int(round(src_h * scale_up)))),
+            resample=Image.Resampling.BICUBIC,
+        )
+        src_w, src_h = im.size
+    src_ar = src_w / float(src_h)
+    if src_ar > target_ar:
+        crop_h = src_h
+        crop_w = max(width, int(round(crop_h * target_ar)))
+    else:
+        crop_w = src_w
+        crop_h = max(height, int(round(crop_w / target_ar)))
+    left = max(0, (src_w - crop_w) // 2)
+    top = max(0, (src_h - crop_h) // 2)
+    cropped = im.crop((left, top, left + crop_w, top + crop_h))
+
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     n_frames = max(2, int(round(duration_s * fps)))
-    zoom_step = (zoom_end - 1.0) / max(1, n_frames - 1)
-    vf = (
-        f"scale={width * 2}:{height * 2}:force_original_aspect_ratio=increase,"
-        f"crop={width * 2}:{height * 2},"
-        f"zoompan=z='min({zoom_end:.3f},1+{zoom_step:.6f}*on)':"
-        f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-        f"d={n_frames}:s={width}x{height}:fps={fps},"
-        "setpts=PTS-STARTPTS,format=yuv420p,setsar=1"
-    )
+    exact_dur = n_frames / float(fps)
     cmd = [
         "ffmpeg", "-y", "-v", "error",
-        "-loop", "1", "-i", str(image_path),
-        "-vf", vf, "-t", f"{duration_s:.3f}",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-bf", "0",
+        "-f", "rawvideo", "-pix_fmt", "rgb24",
+        "-s", f"{width}x{height}", "-framerate", str(fps),
+        "-i", "pipe:0",
+        "-vf", "format=yuv420p,setsar=1",
+        *delivery.video_args(profile, fps, duration=exact_dur),
         "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
         "-avoid_negative_ts", "make_zero", "-video_track_timescale", "90000",
-        "-g", str(fps), "-an", "-movflags", "+faststart",
+        "-an",
+        *delivery.mux_args(exact_dur, fps),
         str(out_mp4),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    err_bytes = b""
+    try:
+        assert proc.stdin is not None
+        for idx in range(n_frames):
+            progress = idx / float(max(1, n_frames - 1))
+            z = 1.0 + (zoom_end - 1.0) * progress
+            win_w = crop_w / z
+            win_h = crop_h / z
+            dx = (crop_w - win_w) * 0.5
+            dy = (crop_h - win_h) * 0.5
+            ax = win_w / float(width)
+            ay = win_h / float(height)
+            frame = cropped.transform(
+                (width, height),
+                Image.Transform.AFFINE,
+                (ax, 0.0, dx, 0.0, ay, dy),
+                resample=Image.Resampling.BICUBIC,
+            )
+            proc.stdin.write(frame.tobytes())
+        proc.stdin.close()
+        proc.stdin = None
+        _, err_bytes = proc.communicate(timeout=120)
+    except Exception:
+        proc.kill()
+        proc.wait()
+        raise
     if proc.returncode != 0 or not out_mp4.is_file():
-        raise RuntimeError(f"Ken Burns render failed: {proc.stderr[-300:]}")
+        stderr_tail = err_bytes.decode("utf-8", errors="replace")[-350:]
+        raise RuntimeError(f"Ken Burns render failed: {stderr_tail}")
     return out_mp4
 
 
@@ -275,6 +352,9 @@ def main(argv: list[str] | None = None) -> int:
     p_kb.add_argument("--width", type=int, default=1920)
     p_kb.add_argument("--height", type=int, default=1080)
     p_kb.add_argument("--fps", type=int, default=30)
+    p_kb.add_argument("--zoom-end", type=float, default=1.08)
+    p_kb.add_argument("--profile", choices=sorted(delivery.PROFILES), default="drama")
+    p_kb.add_argument("--allow-upscale", action="store_true", help="Explicitly allow upscaling a photo narrower than width * zoom_end")
 
     p_ver = sub.add_parser("verify", help="Evaluate a VLM review verdict JSON against truth_mode rules")
     p_ver.add_argument("verdict_json", type=Path)
@@ -290,7 +370,10 @@ def main(argv: list[str] | None = None) -> int:
         res = evaluate_visual_verdict(data, truth_mode=args.truth_mode)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["accepted"] else 1
-    p = render_photo_ken_burns(args.image, args.out, duration_s=args.duration, width=args.width, height=args.height, fps=args.fps)
+    p = render_photo_ken_burns(
+        args.image, args.out, duration_s=args.duration, width=args.width, height=args.height,
+        fps=args.fps, zoom_end=args.zoom_end, profile=args.profile, allow_upscale=args.allow_upscale,
+    )
     print(json.dumps({"ok": True, "video": str(p)}, ensure_ascii=False))
     return 0
 

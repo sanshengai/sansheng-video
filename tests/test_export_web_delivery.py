@@ -37,16 +37,19 @@ def test_export_web_delivery_shrinks_master_and_preserves_metadata(tmp_path: Pat
     src = _make_sample(tmp_path / "master.mp4", faststart=False, gop=240, crf=10, audio_kbps="256k", tag=tag)
     dst = tmp_path / "web.mp4"
 
-    # 母版未开 faststart 且音频超标，check-only 必须拒绝
+    # 母版未开 faststart、音频超标且低于 1080p，check-only 必须拒绝
     bad_errs, _ = ewd.check_delivery_spec(src, profile_name="drama")
     assert any("faststart" in e for e in bad_errs)
     assert any("Audio bitrate" in e for e in bad_errs)
+    assert any("1080p minimum" in e for e in bad_errs)
 
-    # 导出流媒体交付版后必须通过全部检查并保真分辨率与元数据
-    report = ewd.export_delivery(src, dst, profile_name="drama", preset="fast", threads=2)
+    # 显式 allow_sub1080=True 适配存量小尺寸母版后，通过全部容器/GOP/码率检查并保真分辨率与元数据
+    report = ewd.export_delivery(src, dst, profile_name="drama", preset="fast", threads=2, allow_sub1080=True)
     assert dst.is_file()
     assert report["dst_bytes"] < report["src_bytes"]
-    ok_errs, metrics = ewd.check_delivery_spec(dst, profile_name="drama", expected_tags={"AIGC": tag})
+    ok_errs, metrics = ewd.check_delivery_spec(
+        dst, profile_name="drama", expected_tags={"AIGC": tag}, allow_sub1080=True
+    )
     assert ok_errs == []
     assert metrics["moov_before_mdat"] is True
     assert metrics["width"] == 640 and metrics["height"] == 360
@@ -115,19 +118,22 @@ def test_encode_once_and_reuse(tmp_path, monkeypatch, silent):
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
                     "testsrc2=s=320x180:r=30:d=4.3", "-f", "lavfi", "-i",
                     "sine=sample_rate=48000:duration=4.3",
-                    *ewd.video_args(fps=30), *ewd.audio_args(silent=silent),
+                    *ewd.video_args(fps=30, duration=4.3), *ewd.audio_args(silent=silent),
                     "-metadata", "AIGC=sample", *ewd.MUX_ARGS, str(src)], check=True)
     flags = ["--check-only", str(src)] + (["--silent"] if silent else [])
+    # 不带 --size 或 --allow-sub1080 时，320x180 在 drama 档默认被 min_short_side=1080 拦截
+    assert ewd.main([*flags, "--fps", "30", "--require-aigc"]) == 1
     assert ewd.main([*flags, "--fps", "30", "--size", "320", "180", "--require-aigc"]) == 0
-    assert ewd.main([*flags, "--fps", "24"]) == 1
+    assert ewd.main([*flags, "--fps", "30", "--allow-sub1080", "--require-aigc"]) == 0
+    assert ewd.main([*flags, "--fps", "24", "--size", "320", "180"]) == 1
     assert ewd.main([*flags, "--size", "180", "320"]) == 1
-    assert ewd.require_delivery(src, silent=silent)["max_gop_seconds"] == 2.0
+    assert ewd.require_delivery(src, silent=silent, expected_size=(320, 180))["max_gop_seconds"] == 2.0
     with pytest.raises(ewd.DeliveryError):
-        ewd.require_delivery(src, silent=not silent)
+        ewd.require_delivery(src, silent=not silent, expected_size=(320, 180))
     monkeypatch.setattr(ewd, "build_ffmpeg_command", lambda *a, **kw: pytest.fail("unexpected encode"))
     before = src.read_bytes()
-    assert ewd.export_delivery(src, src, silent=silent)["mode"] == "reuse"
-    assert ewd.export_delivery(src, dst, silent=silent)["mode"] == "reuse"
+    assert ewd.export_delivery(src, src, silent=silent, allow_sub1080=True)["mode"] == "reuse"
+    assert ewd.export_delivery(src, dst, silent=silent, allow_sub1080=True)["mode"] == "reuse"
     assert src.read_bytes() == dst.read_bytes() == before
 
 
@@ -188,3 +194,112 @@ def test_rejects_baseline_and_1080p_zero_bframe_hardware_degradation(tmp_path: P
     errs_static, m_static = ewd.check_delivery_spec(static_1080, profile_name="speech")
     assert m_static["total_kbps"] < 700.0
     assert errs_static == []
+
+    # 反例 3：720p High@4.2 无 B 帧（>= 700 kbps）即使传 expected_size=(720, 1280) 也必须被 720p+ 0-B帧规则拒绝
+    hw_720p_0bf = tmp_path / "hw_720p_0bf.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=30:duration=3",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+        "-vf", "noise=alls=16:allf=t",
+        "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level:v", "4.2",
+        "-bf", "0", "-b:v", "1100k", "-maxrate", "1300k", "-bufsize", "2600k",
+        "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "1",
+        "-movflags", "+faststart", str(hw_720p_0bf),
+    ], check=True)
+    errs_720_0bf, _ = ewd.check_delivery_spec(hw_720p_0bf, profile_name="speech", expected_size=(720, 1280))
+    assert any("0 B-frames" in e for e in errs_720_0bf)
+
+
+def test_long_video_three_tier_moov_protection_and_speech_stereo_and_draft_gate(tmp_path: Path):
+    # 1) duration<=0 emits RuntimeWarning
+    with pytest.warns(RuntimeWarning, match="duration <= 0"):
+        a0 = ewd.video_args("drama", 30, duration=0)
+    assert a0[a0.index("-bf") + 1] == "3"
+
+    # 2) <=420s normal movie uses -bf 3 and 500ms chunk_duration
+    a_norm = ewd.video_args("drama", 30, duration=180.0)
+    assert a_norm[a_norm.index("-bf") + 1] == "3"
+    assert "b-pyramid=none" not in " ".join(a_norm)
+    assert ewd.mux_args(180.0, 30) == ("-chunk_duration", "500000", "-movflags", "+faststart+use_metadata_tags")
+
+    # 3) >420s (e.g. 430s @ 30fps or 430s @ 24fps) uses -bf 6 + b-pyramid=none:bframes=6:b-adapt=0 + 1s chunk_duration
+    for fps in (30, 24):
+        a_430 = ewd.video_args("drama", fps, duration=430.0)
+        assert a_430[a_430.index("-bf") + 1] == "6"
+        x264_p = a_430[a_430.index("-x264-params") + 1]
+        assert "b-pyramid=none:bframes=6:b-adapt=0" in x264_p
+        assert ewd.mux_args(430.0, fps)[1] == "1000000"
+
+    # 4) >600s (e.g. 620s) uses -bf 8 + b-pyramid=none:bframes=8:b-adapt=0 + 1s chunk_duration
+    a_620 = ewd.video_args("documentary", 30, duration=620.0)
+    assert a_620[a_620.index("-bf") + 1] == "8"
+    assert "b-pyramid=none:bframes=8:b-adapt=0" in a_620[a_620.index("-x264-params") + 1]
+
+    # 5a) Verify 1920x1080 @ preset=slow with >420s (bf=6) and >600s (bf=8) params strictly keeps High@<=4.2
+    for tag_dur in (430.0, 620.0):
+        hi_chk = tmp_path / f"hi1080_{int(tag_dur)}.mp4"
+        subprocess.run([
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=0x1e293b:size=1920x1080:rate=30:duration=2.0",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "2.0",
+            *ewd.video_args("drama", 30, preset="fast", threads=2, duration=tag_dur),
+            *ewd.audio_args("drama"),
+            *ewd.mux_args(tag_dur, 30),
+            str(hi_chk),
+        ], check=True)
+        e_hi, m_hi = ewd.check_delivery_spec(hi_chk, profile_name="drama")
+        assert e_hi == [], f"1080p bf6/bf8 failed delivery spec: {e_hi}"
+        assert m_hi["video_profile"] == "High" and int(m_hi["video_level"]) <= 42
+
+    # 5b) Full 430s @ 30fps (12,900 video frames + 430s stereo AAC packets) verifies physical moov <= 512 KB!
+    long_mp4 = tmp_path / "long_430s.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=430",
+        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "430",
+        *ewd.video_args("drama", 30, preset="veryfast", threads=4, duration=430.0),
+        *ewd.audio_args("drama"),
+        *ewd.mux_args(430.0, 30),
+        str(long_mp4),
+    ], check=True)
+    errs_long, m_long = ewd.check_delivery_spec(long_mp4, profile_name="drama", expected_size=(320, 180))
+    assert errs_long == [], f"430s movie failed delivery spec: {errs_long}"
+    assert m_long["moov_kb"] <= 512.0
+
+    # 6) speech audio_args: mono 64k default vs stereo 96k (<=104k max_audio_kbps)
+    assert ewd.audio_args("speech") == ["-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "1"]
+    assert ewd.audio_args("speech", channels=2) == ["-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "2"]
+    with pytest.raises(ValueError):
+        ewd.audio_args("speech", channels=6)
+
+    sp_stereo = tmp_path / "speech_stereo.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "color=c=0xf8fafc:size=1920x1080:rate=30:duration=2",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+        "-af", "pan=stereo|c0=c0|c1=c0",
+        *ewd.video_args("speech", 30, preset="veryfast", duration=2.0),
+        *ewd.audio_args("speech", channels=2),
+        *ewd.mux_args(2.0, 30),
+        str(sp_stereo),
+    ], check=True)
+    errs_sp, m_sp = ewd.check_delivery_spec(sp_stereo, profile_name="speech")
+    assert errs_sp == []
+    assert m_sp["audio_channels"] == 2 and m_sp["audio_kbps"] <= 104.0
+
+    # 7) draft_preview_only=1 tag is deterministically rejected by check_delivery_spec
+    draft_mp4 = tmp_path / "draft.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "color=c=black:size=1920x1080:rate=30:duration=2",
+        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "2",
+        *ewd.video_args("drama", 30, preset="veryfast", duration=2.0),
+        *ewd.audio_args("drama"),
+        "-metadata", "draft_preview_only=1",
+        *ewd.mux_args(2.0, 30),
+        str(draft_mp4),
+    ], check=True)
+    errs_draft, _ = ewd.check_delivery_spec(draft_mp4, profile_name="drama")
+    assert any("draft_preview_only=1" in e for e in errs_draft)

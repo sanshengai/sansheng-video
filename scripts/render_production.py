@@ -212,18 +212,20 @@ def render(project, source, runtime, browser, output, refresh=False, quality='dr
     delivery_info = None
     if quality == 'high':
         silent = not data['requires_audio']
+        canvas_size = tuple(data['canvas'])
+        sub1080 = min(canvas_size) < 1080
         try:
-            errors, _ = delivery.check_delivery_spec(output, silent=silent)
+            errors, _ = delivery.check_delivery_spec(output, silent=silent, expected_size=canvas_size)
             mode = 'reuse'
             if errors:
                 with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
                     candidate = Path(tmp) / 'candidate.mp4'
-                    mode = delivery.export_delivery(output, candidate, silent=silent)['mode']
+                    mode = delivery.export_delivery(output, candidate, silent=silent, allow_sub1080=sub1080)['mode']
                     delivery.require_delivery(candidate, silent=silent, expected_fps=data['fps'],
-                                              expected_size=tuple(data['canvas']))
+                                              expected_size=canvas_size)
                     candidate.replace(output)
             delivery_info = delivery.require_delivery(output, silent=silent, expected_fps=data['fps'],
-                                                      expected_size=tuple(data['canvas']))
+                                                      expected_size=canvas_size)
             delivery_info['mode'] = mode
         except (ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
             raise delivery.DeliveryError(f"Final delivery failed: {exc}") from exc

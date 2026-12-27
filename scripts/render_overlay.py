@@ -50,7 +50,7 @@ def render_card_png(spec: dict[str, Any], out_png: Path, *, canvas_w: int = 1920
         raise ValueError("Overlay card requires non-empty text")
 
     if template == "corner_citation":
-        font = _load_font(max(18, int(canvas_h * 0.020)))
+        font = _load_font(max(20, int(round(canvas_h * 0.020))))
         dummy = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
         d = ImageDraw.Draw(dummy)
         bb = d.textbbox((0, 0), text, font=font)
@@ -62,8 +62,8 @@ def render_card_png(spec: dict[str, Any], out_png: Path, *, canvas_w: int = 1920
         d2.text((px - bb[0], py - bb[1]), text, font=font, fill=(248, 250, 252, 236))
         pos = ("W-w-28", "24")
     elif template == "chapter_card":
-        font_t = _load_font(max(26, int(canvas_h * 0.032)))
-        font_s = _load_font(max(18, int(canvas_h * 0.020)))
+        font_t = _load_font(max(26, int(round(canvas_h * 0.032))))
+        font_s = _load_font(max(20, int(round(canvas_h * 0.020))))
         dummy = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
         d = ImageDraw.Draw(dummy)
         bt = d.textbbox((0, 0), text, font=font_t)
@@ -202,11 +202,18 @@ def apply_sparse_overlays(
     width: int = 1920,
     height: int = 1080,
     hw_encode: bool = False,
+    draft_preview: bool = False,
     allow_reoverlay: bool = False,
     allow_box_overlap: bool = False,
     profile: str = "drama",
 ) -> dict[str, Any]:
     """Composite one or more timed overlays onto base_video in a single FFmpeg pass."""
+    if hw_encode and not draft_preview:
+        raise ValueError(
+            "HW_ENCODE_FORBIDDEN_FOR_DELIVERY: hardware encoder (--hw-encode / h264_videotoolbox) "
+            "is prohibited for final deliverables due to 0-B-frame / VBV quality degradation; "
+            "pass draft_preview=True (--draft-preview) only for local scratch previews"
+        )
     base_video = Path(base_video).resolve()
     output = Path(output).resolve()
     if not base_video.is_file():
@@ -265,19 +272,22 @@ def apply_sparse_overlays(
         cmd.extend(["-filter_complex", ";".join(filters), "-map", "[vfinal]", "-map", "0:a?"])
         probe = delivery.ffprobe_media(base_video)
         stream = next(s for s in probe["streams"] if s["codec_type"] == "video")
+        fps = delivery._detect_fps(stream)
+        dur = float(probe["format"]["duration"])
         if hw_encode:
-            fps = delivery._detect_fps(stream)
             spec = delivery.PROFILES[profile]
             cmd += ["-c:v", "h264_videotoolbox", "-profile:v", "high", "-level:v", "4.2",
                     "-b:v", f"{spec.maxrate_kbps}k", "-maxrate", f"{spec.maxrate_kbps}k",
-                    "-g", str(max(1, round(fps * spec.gop_seconds)))]
+                    "-g", str(max(1, round(fps * spec.gop_seconds))),
+                    "-metadata", "draft_preview_only=1"]
         else:
-            cmd += delivery.video_args(profile, delivery._detect_fps(stream),
-                                       duration=float(probe["format"]["duration"]))
+            cmd += delivery.video_args(profile, fps, duration=dur)
+        aud_s = next((s for s in probe["streams"] if s.get("codec_type") == "audio"), None)
+        aud_ch = (2 if int(aud_s.get("channels") or 1) >= 2 else 1) if aud_s else None
         cmd.extend([
-            *delivery.audio_args(profile),
+            *delivery.audio_args(profile, silent=(aud_s is None), channels=aud_ch),
             "-metadata", "sansheng_overlays_baked=1",
-            "-movflags", "+use_metadata_tags+faststart",
+            *delivery.mux_args(dur, fps),
             str(output),
         ])
 
@@ -404,11 +414,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
-    ap.add_argument("--hw-encode", action="store_true")
+    ap.add_argument("--profile", choices=sorted(delivery.PROFILES), default="drama")
+    ap.add_argument("--hw-encode", action="store_true", help="Scratch hardware encode (requires --draft-preview; stamps draft_preview_only=1)")
+    ap.add_argument("--draft-preview", action="store_true", help="Acknowledge scratch preview output not suitable for final delivery")
     args = ap.parse_args(argv)
     data = json.loads(args.overlays_json.read_text(encoding="utf-8"))
     ovls = data.get("overlay_tracks", data) if isinstance(data, dict) else data
-    res = apply_sparse_overlays(args.video, ovls, args.out, width=args.width, height=args.height, hw_encode=args.hw_encode)
+    res = apply_sparse_overlays(
+        args.video, ovls, args.out, width=args.width, height=args.height,
+        hw_encode=args.hw_encode, draft_preview=args.draft_preview, profile=args.profile,
+    )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
 

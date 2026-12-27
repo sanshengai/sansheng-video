@@ -20,8 +20,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "scripts" / "vendor" / "video-director" / "qa_video.py"
 
-DEFAULT_LUFS = -14.0          # 没有 profile 时的默认目标
-PLATFORM_DEFAULT_LUFS = {"shipinhao": -16.0, "douyin": -14.0, "xhs": -14.0}
+DEFAULT_LUFS = -16.0          # 没有 profile 且未指定信息流短视频平台时的通用/课程默认目标（对齐 standards.md）
+PLATFORM_DEFAULT_LUFS = {"shipinhao": -16.0, "bilibili": -16.0, "youtube": -14.0, "douyin": -14.0, "xhs": -14.0}
+STRICT_2PCT_DUP_RATIO = 0.02
 DEFAULT_TRUE_PEAK_MAX = -1.0  # 真峰值上限：AAC 编码会抬高峰值，留 1 dB 余量防削波
 SILENT_LUFS = -70.0            # ebur128 的绝对门限：低于它视为静音轨
 LOUDNESS_TOLERANCE_LU = 1.0   # ±1 LU：平台响度归一的常见容差，见 references/standards.md
@@ -72,7 +73,7 @@ def resolve_targets(configuration, platform=None):
         return {"platform": platform, "target_lufs": PLATFORM_DEFAULT_LUFS[platform], "true_peak_max": tp,
                 "source": f"无 profile 响度配置，使用平台默认 {platform} ({PLATFORM_DEFAULT_LUFS[platform]:g} LUFS)"}
     return {"platform": platform, "target_lufs": DEFAULT_LUFS, "true_peak_max": tp,
-            "source": "无 profile 响度配置，使用默认 -14 LUFS"}
+            "source": "无 profile 响度配置，使用通用默认 -16 LUFS"}
 
 
 def judge_loudness(measured_lufs, measured_tp, target, tp_max):
@@ -451,7 +452,8 @@ def main(argv=None):
     ap.add_argument("--profile-dir")
     ap.add_argument("--unit-dir", help="可选单元目录（含 unit.json）；存在时一并执行来源家族与 SHA-256 校验")
     ap.add_argument("--fail-on-stutter", action="store_true", help="检出运动段周期性重复帧卡顿（如 24→30fps 硬复制）时返回非零退出码")
-    ap.add_argument("--max-dup-ratio", type=float, default=0.08, help="运动窗允许的最大重复帧占比（默认 0.08）")
+    ap.add_argument("--max-dup-ratio", type=float, default=None, help="运动窗允许的最大重复帧占比（默认 0.08，或读取 profile delivery.max_dup_ratio）")
+    ap.add_argument("--strict-2pct", action="store_true", help="启用严格流畅度门禁（运动窗允许重复帧占比 <= 2%%，即 max_dup_ratio=0.02）")
     ap.add_argument("--preview-sec", type=float, default=2.2, help="播放器默认静止预览秒数（如 #t=2.2），一并打入 bookends_sheet.jpg 高清复核")
     ap.add_argument("--json", action="store_true", help="标准输出打印 summary.json")
     args = ap.parse_args(argv)
@@ -465,7 +467,17 @@ def main(argv=None):
     except (OSError, ValueError) as exc:
         print(f"profile 读取失败：{exc}", file=sys.stderr)
         return 2
-    targets = resolve_targets(prof["configuration"] if prof else None, args.platform)
+    prof_cfg = prof["configuration"] if prof else None
+    targets = resolve_targets(prof_cfg, args.platform)
+    prof_dup = ((prof_cfg or {}).get("delivery") or {}).get("max_dup_ratio")
+    if args.strict_2pct:
+        eff_max_dup_ratio = STRICT_2PCT_DUP_RATIO
+    elif args.max_dup_ratio is not None:
+        eff_max_dup_ratio = float(args.max_dup_ratio)
+    elif isinstance(prof_dup, (int, float)) and not isinstance(prof_dup, bool) and 0 < float(prof_dup) <= 1.0:
+        eff_max_dup_ratio = float(prof_dup)
+    else:
+        eff_max_dup_ratio = 0.08
 
     plan = None
     timeline_raw = None
@@ -541,7 +553,7 @@ def main(argv=None):
     sheets_map = dict(report.get("sheets", {}))
     if bookends_sheet:
         sheets_map["bookends"] = bookends_sheet
-    cadence = measure_cadence_stutter(video, duration_s=dur_s, max_dup_ratio=args.max_dup_ratio, timeline_raw=timeline_raw)
+    cadence = measure_cadence_stutter(video, duration_s=dur_s, max_dup_ratio=eff_max_dup_ratio, timeline_raw=timeline_raw)
     cadence_ok = (not args.fail_on_stutter) or (not cadence.get("stutter_detected"))
 
     unit_ok = True if unit_check is None else bool(unit_check.get("ok"))

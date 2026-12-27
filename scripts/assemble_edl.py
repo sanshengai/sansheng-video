@@ -144,7 +144,7 @@ def assemble(edl_path: str, audio_path: Optional[str] = None,
              output_path: Optional[str] = None, fps: Optional[float] = None,
              do_validate: bool = True, audio_mode: Optional[str] = None,
              width: Optional[int] = None, height: Optional[int] = None,
-             profile: str = "drama") -> str:
+             profile: str = "drama", apply_overlays: bool = False) -> str:
     """Three-stage assembly with explicit external/source/silent audio intent.
 
     Automatically honors `metadata.width`, `metadata.height`, and `metadata.fps` when
@@ -261,19 +261,37 @@ def assemble(edl_path: str, audio_path: Optional[str] = None,
         print("external audio requested: source audio is replaced, never mixed")
     if abs(expected_duration-timeline_end) > 1e-6:
         print(f"frame quantization: requested {timeline_end:.6f}s -> {expected_duration:.6f}s")
+    overlays = list(edl.get("overlay_tracks") or []) if apply_overlays else []
+    if overlays:
+        import render_overlay as ro
+        for src_p in sorted(sources):
+            if ro._probe_baked_overlay_tag(Path(src_p)):
+                raise ValueError(
+                    f"DOUBLE_OVERLAY_ON_BAKED_MASTER: scene source '{Path(src_p).name}' already carries baked overlays"
+                )
+        cols = ro.detect_overlay_collisions(overlays, canvas_w=width, canvas_h=height)
+        if cols:
+            raise ValueError("OVERLAY_TRACK_COLLISION: " + "; ".join(cols))
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="video_assemble_", dir=Path(output_path).parent) as tmpdir:
         if profile not in (*delivery.PROFILES, "master"):
             raise ValueError("Unknown delivery profile")
         if profile == "splash" and audio_mode != "silent":
             raise ValueError("Splash requires explicit silent mode")
-        segments = _extract_segments(scenes, edl_path, tmpdir, fps, frames, width, height, audio_mode, channels, profile)
+        segments = _extract_segments(
+            scenes, edl_path, tmpdir, fps, frames, width, height, audio_mode, channels, profile, overlays=overlays
+        )
         assembled = _concat_segments(segments, tmpdir)
         candidate = str(Path(tmpdir) / "candidate.mp4")
-        if profile == "drama":
+        if profile == "drama" and not overlays and expected_duration <= 420.0 and expected_duration * fps <= 12600:
             _finish_audio(assembled, audio_path, candidate, audio_mode)
-        else:
+        elif not overlays and expected_duration <= 420.0 and expected_duration * fps <= 12600 and profile != "speech":
             _finish_audio(assembled, audio_path, candidate, audio_mode, profile)
+        else:
+            _finish_audio(
+                assembled, audio_path, candidate, audio_mode, profile,
+                duration=expected_duration, fps=fps, channels=channels, baked_overlays=bool(overlays),
+            )
         _verify_output(candidate, sum(frames), fps, width, height, audio_mode)
         if profile != "master":
             delivery.require_delivery(Path(candidate), profile, silent=audio_mode == "silent",
@@ -284,31 +302,110 @@ def assemble(edl_path: str, audio_path: Optional[str] = None,
     return output_path
 
 
-def _extract_segments(scenes, edl_path, tmpdir, fps, frames, width, height, audio_mode, channels, profile):
-    """Video plus PCM intermediates avoid AAC priming gaps at each splice."""
+def _extract_segments(scenes, edl_path, tmpdir, fps, frames, width, height, audio_mode, channels, profile, overlays=None):
+    """Video plus PCM intermediates avoid AAC priming gaps at each splice.
+
+    When `overlays` (`overlay_tracks`) are provided, composites active overlays directly onto
+    the affected scenes during this single pixel-encoding pass, avoiding full-movie re-encoding.
+    """
     scale = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
              f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:{PAD_COLOR},setsar=1,setpts=PTS-STARTPTS")
+    prepared_overlays = []
+    if overlays:
+        import render_overlay as ro
+        for ov_idx, ov in enumerate(overlays):
+            t0 = float(ov.get("timeline_start", 0.0))
+            t1 = float(ov.get("timeline_end", 0.0))
+            if t1 <= t0:
+                raise ValueError(f"Overlay #{ov_idx} has invalid window [{t0}, {t1}]")
+            spec = ov.get("spec") if isinstance(ov.get("spec"), dict) else ov
+            alpha_file = spec.get("alpha_video")
+            if alpha_file:
+                apath = Path(_resolve(str(alpha_file), edl_path)).resolve()
+                if not apath.is_file():
+                    raise FileNotFoundError(f"Alpha overlay video missing: {apath}")
+                prepared_overlays.append({
+                    "t0": t0, "t1": t1, "alpha_path": apath, "png_path": None,
+                    "x_expr": str(spec.get("x", "0")), "y_expr": str(spec.get("y", "0")),
+                })
+            else:
+                png_path, x_expr, y_expr = ro.render_card_png(
+                    spec, Path(tmpdir) / f"ovl_card_{ov_idx}.png", canvas_w=width, canvas_h=height
+                )
+                prepared_overlays.append({
+                    "t0": t0, "t1": t1, "alpha_path": None, "png_path": png_path,
+                    "x_expr": x_expr, "y_expr": y_expr,
+                })
+
     segments = []
     total = sum(frames) / fps
     for i, (scene, count) in enumerate(zip(scenes, frames)):
         duration = count / fps
+        sc_t0 = float(scene["timeline_start"])
+        sc_t1 = float(scene["timeline_end"])
+        active_ovls = [
+            ov for ov in prepared_overlays
+            if min(ov["t1"], sc_t1) - max(ov["t0"], sc_t0) > 1e-4
+        ]
         # MOV retains a frame-representable video clock plus PCM. Matroska's
         # millisecond clock rounds 24fps cuts and makes stream-copy concat
         # publish a non-CFR average even when all segment frame counts match.
         target = str(Path(tmpdir) / f"seg_{i:05d}.mov")
-        command = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i",
-                   _resolve(_scene_source(scene), edl_path), "-ss", str(scene["source_in"]),
-                   "-t", f"{duration:.12f}", "-map", "0:v:0", "-vf", scale,
-                   "-r", str(fps), "-fps_mode", "cfr"]
-        if profile == "master":
-            command += ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"]
+        src_file = _resolve(_scene_source(scene), edl_path)
+        src_in = float(scene["source_in"])
+        if not active_ovls:
+            command = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i",
+                       src_file, "-ss", str(scene["source_in"]),
+                       "-t", f"{duration:.12f}", "-map", "0:v:0", "-vf", scale,
+                       "-r", str(fps), "-fps_mode", "cfr"]
+            if profile == "master":
+                command += ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"]
+            else:
+                command += delivery.video_args(profile, fps, duration=total, segment_seconds=duration)
+            if audio_mode == "source":
+                command += ["-map", "0:a:0", "-af", "asetpts=PTS-STARTPTS",
+                            "-c:a", "pcm_s16le", "-ar", "48000", "-ac", str(channels)]
+            else:
+                command += ["-an"]
         else:
-            command += delivery.video_args(profile, fps, duration=total, segment_seconds=duration)
-        if audio_mode == "source":
-            command += ["-map", "0:a:0", "-af", "asetpts=PTS-STARTPTS",
-                        "-c:a", "pcm_s16le", "-ar", "48000", "-ac", str(channels)]
-        else:
-            command += ["-an"]
+            command = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", src_file]
+            fc_parts = [f"[0:v:0]trim=start={src_in:.12f}:duration={duration:.12f},{scale}[vbase]"]
+            cur = "vbase"
+            for k, ov in enumerate(active_ovls, start=1):
+                loc_t0 = max(0.0, ov["t0"] - sc_t0)
+                loc_t1 = min(duration, ov["t1"] - sc_t0)
+                if ov["alpha_path"] is not None:
+                    if ov["t0"] < sc_t0 - 1e-4:
+                        command += ["-ss", f"{sc_t0 - ov['t0']:.6f}", "-i", str(ov["alpha_path"])]
+                    else:
+                        command += ["-itsoffset", f"{loc_t0:.6f}", "-i", str(ov["alpha_path"])]
+                    eof_clause = ":eof_action=pass"
+                else:
+                    command += ["-i", str(ov["png_path"])]
+                    eof_clause = ""
+                nxt = f"vov{k}"
+                fc_parts.append(
+                    f"[{cur}][{k}:v]overlay=x={ov['x_expr']}:y={ov['y_expr']}:"
+                    f"enable='between(t,{loc_t0:.6f},{loc_t1:.6f})'{eof_clause}:format=auto[{nxt}]"
+                )
+                cur = nxt
+            fc_parts.append(f"[{cur}]format=yuv420p[vfinal]")
+            if audio_mode == "source":
+                fc_parts.append(f"[0:a:0]atrim=start={src_in:.12f}:duration={duration:.12f},asetpts=PTS-STARTPTS[aout]")
+            command += [
+                "-filter_complex", ";".join(fc_parts),
+                "-map", "[vfinal]",
+                "-t", f"{duration:.12f}",
+                "-r", str(fps), "-fps_mode", "cfr",
+            ]
+            if profile == "master":
+                command += ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"]
+            else:
+                command += delivery.video_args(profile, fps, duration=total, segment_seconds=duration)
+            if audio_mode == "source":
+                command += ["-map", "[aout]", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", str(channels)]
+            else:
+                command += ["-an"]
         _run(command + [target])
         # A truncated source must not become a 'successful' shorter concat.
         _verify_output(target, count, fps, width, height, audio_mode, decode=False)
@@ -326,7 +423,8 @@ def _concat_segments(segments, tmpdir):
     return assembled
 
 
-def _finish_audio(video_file, audio_file, output_path, audio_mode, profile="drama"):
+def _finish_audio(video_file, audio_file, output_path, audio_mode, profile="drama", *,
+                  duration=0.0, fps=30.0, channels=None, baked_overlays=False):
     command = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", video_file]
     if audio_mode == "external":
         command += ["-i", audio_file, "-map", "0:v:0", "-map", "1:a:0"]
@@ -340,9 +438,17 @@ def _finish_audio(video_file, audio_file, output_path, audio_mode, profile="dram
     elif profile == "master":
         command += ["-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
     else:
-        command += delivery.audio_args(profile)
+        aud_ch = channels if (audio_mode == "source" and channels in (1, 2)) else None
+        if audio_mode == "external" and audio_file:
+            ext_audio = _one_stream(_probe(audio_file), "audio")
+            ext_ch = int(ext_audio.get("channels", 0))
+            if ext_ch in (1, 2):
+                aud_ch = ext_ch
+        command += delivery.audio_args(profile, channels=aud_ch)
+    if baked_overlays:
+        command += ["-metadata", "sansheng_overlays_baked=1"]
     # No -shortest, padding, mixing or duration crop: preserve both complete streams.
-    _run(command + [*delivery.MUX_ARGS, output_path])
+    _run(command + [*delivery.mux_args(duration, fps), output_path])
 
 
 def _verify_output(path, frame_count, fps, width, height, audio_mode, decode=True):
@@ -382,11 +488,12 @@ def main(argv=None):
     parser.add_argument("--fps", type=float, default=None, help="Output FPS (defaults to EDL metadata.fps or 30)")
     parser.add_argument("--width", type=int)
     parser.add_argument("--height", type=int)
+    parser.add_argument("--apply-overlays", action="store_true", help="Composite EDL overlay_tracks in single segment pass")
     parser.add_argument("--no-validate", action="store_true", help="legacy EDL checks only; media checks remain mandatory")
     args = parser.parse_args(argv)
     try:
         assemble(args.edl, args.audio, args.out, args.fps, not args.no_validate,
-                 args.audio_mode, args.width, args.height, args.profile)
+                 args.audio_mode, args.width, args.height, args.profile, apply_overlays=args.apply_overlays)
     except (ValueError, OSError, KeyError, TypeError) as error:
         parser.error(str(error))
 

@@ -15,14 +15,15 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass
 import json
-from pathlib import Path
-import struct
 import math
+from pathlib import Path
 import shutil
-import tempfile
+import struct
 import subprocess
 import sys
+import tempfile
 from typing import Any
+import warnings
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class DeliveryProfile:
     max_audio_kbps: int
     max_gop_seconds: float
     max_moov_kb: int
+    min_short_side: int | None = 1080
     allow_no_audio: bool = False
     strip_audio: bool = False
 
@@ -56,6 +58,7 @@ PROFILES: dict[str, DeliveryProfile] = {
         max_audio_kbps=136,
         max_gop_seconds=3.5,
         max_moov_kb=512,
+        min_short_side=1080,
     ),
     # 纪录长片、绘本叙事、AI 生成镜头长片（24fps 为主，3s GOP 兼顾体积与起播）
     "documentary": DeliveryProfile(
@@ -70,8 +73,9 @@ PROFILES: dict[str, DeliveryProfile] = {
         max_audio_kbps=136,
         max_gop_seconds=4.0,
         max_moov_kb=512,
+        min_short_side=1080,
     ),
-    # 知识口播、词卡、代码/图解讲解（低动态画面 + 单声道清晰人声）
+    # 知识口播、词卡、代码/图解讲解（低动态画面 + 单声道清晰人声，配乐双声道可切 96k Stereo）
     "speech": DeliveryProfile(
         name="speech",
         crf=24,
@@ -84,6 +88,7 @@ PROFILES: dict[str, DeliveryProfile] = {
         max_audio_kbps=104,
         max_gop_seconds=4.0,
         max_moov_kb=512,
+        min_short_side=1080,
     ),
     # 开屏动画、轻量静音背景循环（2-5 秒短片，默认去音轨）
     "splash": DeliveryProfile(
@@ -98,6 +103,7 @@ PROFILES: dict[str, DeliveryProfile] = {
         max_audio_kbps=96,
         max_gop_seconds=3.5,
         max_moov_kb=128,
+        min_short_side=None,
         allow_no_audio=True,
         strip_audio=True,
     ),
@@ -260,6 +266,7 @@ def check_delivery_spec(
     expected_size: tuple[int, int] | None = None,
     expected_fps: float | None = None,
     require_aigc: bool = False,
+    allow_sub1080: bool = False,
 ) -> tuple[list[str], dict[str, Any]]:
     """校验 MP4 是否满足流媒体交付红线。返回 (违规列表, 实测指标)。"""
     if profile_name not in PROFILES:
@@ -295,6 +302,7 @@ def check_delivery_spec(
         "has_b_frames": v.get("has_b_frames") if v else None,
         "fps": _detect_fps(v) if v else None,
         "sample_rate": int(a.get("sample_rate") or 0) if a else None,
+        "audio_channels": int(a.get("channels") or 0) if a else None,
         "pix_fmt": v.get("pix_fmt") if v else None,
         "width": v.get("width") if v else None,
         "height": v.get("height") if v else None,
@@ -306,15 +314,25 @@ def check_delivery_spec(
     }
 
     errors: list[str] = []
+    draft_flag = str(tags.get("draft_preview_only") or tags.get("DRAFT_PREVIEW_ONLY") or "").strip().lower()
+    if draft_flag in {"1", "true", "yes"}:
+        errors.append("Draft hardware-encoded preview (draft_preview_only=1) cannot be used as final deliverable")
     if dur <= 0 or v is None:
         errors.append("Missing valid video stream or zero duration")
     else:
+        vw, vh = int(v.get("width") or 0), int(v.get("height") or 0)
         if v.get("codec_name") != "h264":
             errors.append(f"Video codec is {v.get('codec_name')}, expected h264 for universal hardware decoding")
         if v.get("pix_fmt") != "yuv420p":
             errors.append(f"Pixel format is {v.get('pix_fmt')}, expected yuv420p")
-        if expected_size is not None and (v.get("width"), v.get("height")) != expected_size:
-            errors.append(f"Canvas differs from plan {expected_size}")
+        if expected_size is not None:
+            if (vw, vh) != expected_size:
+                errors.append(f"Canvas differs from plan {expected_size}")
+        elif not allow_sub1080 and prof.min_short_side is not None and min(vw, vh) < prof.min_short_side:
+            errors.append(
+                f"Resolution {vw}x{vh} short side {min(vw, vh)} < {prof.min_short_side}p minimum for profile "
+                f"'{prof.name}' (pass expected_size / --size or --allow-sub1080 if intentional)"
+            )
         if not metrics["fps"]:
             errors.append("Missing valid frame rate")
         if expected_fps is not None and (not math.isfinite(expected_fps) or expected_fps <= 0
@@ -322,11 +340,10 @@ def check_delivery_spec(
             errors.append(f"Frame rate differs from plan {expected_fps}")
         if v.get("profile") != "High" or not 0 < int(v.get("level") or 0) <= 42:
             errors.append("Expected H.264 High, level at most 4.2")
-        vw, vh = int(v.get("width") or 0), int(v.get("height") or 0)
         b_frames = int(v.get("has_b_frames") or 0)
-        if (vw >= 1920 or vh >= 1920) and b_frames <= 0 and total_kbps >= 700.0:
+        if min(vw, vh) >= 720 and b_frames <= 0 and total_kbps >= 700.0:
             errors.append(
-                f"1080p stream has 0 B-frames at {total_kbps} kbps (>= 700 kbps static-vector floor); "
+                f"{vw}x{vh} stream has 0 B-frames at {total_kbps} kbps (>= 700 kbps static-vector floor); "
                 "re-encode with software libx264 (-bf 3)"
             )
     if require_aigc and not str(tags.get("AIGC", "")).strip():
@@ -377,19 +394,50 @@ def _detect_fps(video_stream: dict[str, Any] | None) -> float:
     return 0.0
 
 
-def video_args(profile_name: str = "drama", fps: float = 30, *, preset: str = "slow",
-               threads: int = 4, duration: float = 0, segment_seconds: float | None = None) -> list[str]:
+def video_args(
+    profile_name: str = "drama",
+    fps: float = 30,
+    *,
+    preset: str = "slow",
+    threads: int = 4,
+    duration: float = 0,
+    segment_seconds: float | None = None,
+    force_compact_bframes: int | None = None,
+) -> list[str]:
     """Attach at the last pixel-producing stage. Preserve the timeline clock."""
     prof = PROFILES[profile_name]
     if not math.isfinite(fps) or fps <= 0 or fps > 120 or not math.isfinite(duration) or duration < 0:
         raise ValueError("Invalid timeline")
+    if duration <= 0:
+        warnings.warn(
+            "video_args() called with duration <= 0; pass real episode duration in seconds so "
+            "long-video (>420s / >600s) moov/ctts compaction engages automatically.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
     gop = str(max(1, round(fps * prof.gop_seconds)))
-    # Avoid unnecessary composition-time tables on long movies.
-    settings = []
+    settings: list[str] = []
     if profile_name == "drama":
         settings += ["aq-mode=1", "aq-strength=0.6", "psy-rd=0.80,0.0"]
-    if duration * fps > 13500:
-        settings += ["b-pyramid=none", "bframes=6", "b-adapt=0"]
+
+    # Three-tier moov/ctts adaptive protection for long movies (>420s / >600s).
+    total_frames = duration * fps
+    if force_compact_bframes is not None:
+        bf_count = max(1, int(force_compact_bframes))
+        no_b_pyramid = True
+    elif duration > 600.0 or total_frames > 18000:
+        bf_count = 8
+        no_b_pyramid = True
+    elif duration > 420.0 or total_frames > 12600:
+        bf_count = 6
+        no_b_pyramid = True
+    else:
+        bf_count = 3
+        no_b_pyramid = False
+
+    if no_b_pyramid:
+        settings += ["b-pyramid=none", f"bframes={bf_count}", "b-adapt=0"]
+
     # A fresh VBV buffer for every short shot can overshoot the whole-film
     # ceiling. Limit the initial allowance to the headroom of that shot.
     span = duration if segment_seconds is None else segment_seconds
@@ -399,21 +447,40 @@ def video_args(profile_name: str = "drama", fps: float = 30, *, preset: str = "s
         if allowance < 0.9:
             settings.append(f"vbv-init={allowance:.5f}")
     compact = ["-x264-params", ":".join(settings)] if settings else []
-    return ["-c:v", "libx264", "-preset", preset, "-crf", str(prof.crf),
-            "-maxrate", f"{prof.maxrate_kbps}k", "-bufsize", f"{prof.bufsize_kbps}k",
-            "-profile:v", "high", "-level:v", "4.2", "-bf", "3", *compact,
-            "-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
-            "-pix_fmt", "yuv420p", "-threads", str(threads)]
+    return [
+        "-c:v", "libx264", "-preset", preset, "-crf", str(prof.crf),
+        "-maxrate", f"{prof.maxrate_kbps}k", "-bufsize", f"{prof.bufsize_kbps}k",
+        "-profile:v", "high", "-level:v", "4.2", "-bf", str(bf_count), *compact,
+        "-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
+        "-pix_fmt", "yuv420p", "-threads", str(threads),
+    ]
 
 
-def audio_args(profile_name: str = "drama", *, silent: bool = False) -> list[str]:
+def audio_args(
+    profile_name: str = "drama",
+    *,
+    silent: bool = False,
+    channels: int | None = None,
+) -> list[str]:
     prof = PROFILES[profile_name]
     if silent or prof.strip_audio:
         return ["-an"]
-    return ["-c:a", "aac", "-b:a", f"{prof.audio_kbps}k", "-ar", "48000", "-ac", str(prof.audio_channels)]
+    if channels is not None and channels not in (1, 2):
+        raise ValueError(f"audio channels must be 1 or 2, got {channels!r}")
+    ac = prof.audio_channels if channels is None else int(channels)
+    kbps = 96 if (profile_name == "speech" and ac == 2) else prof.audio_kbps
+    return ["-c:a", "aac", "-b:a", f"{kbps}k", "-ar", "48000", "-ac", str(ac)]
 
 
-MUX_ARGS = ("-movflags", "+faststart+use_metadata_tags")
+MUX_ARGS = ("-chunk_duration", "500000", "-movflags", "+faststart+use_metadata_tags")
+LONG_MUX_ARGS = ("-chunk_duration", "1000000", "-movflags", "+faststart+use_metadata_tags")
+
+
+def mux_args(duration: float = 0.0, fps: float = 30.0) -> tuple[str, ...]:
+    """Return MP4 muxer args with 0.5s default interleaving or 1.0s on >420s long movies."""
+    if math.isfinite(duration) and math.isfinite(fps) and (duration > 420.0 or duration * fps > 12600):
+        return LONG_MUX_ARGS
+    return MUX_ARGS
 
 
 class DeliveryError(ValueError):
@@ -437,6 +504,9 @@ def build_ffmpeg_command(
     threads: int = 4,
     copy_video: bool = False,
     duration: float = 0,
+    audio_channels: int | None = None,
+    force_compact_bframes: int | None = None,
+    force_long_mux: bool = False,
 ) -> list[str]:
     if profile_name not in PROFILES:
         raise ValueError(f"Unknown profile: {profile_name}")
@@ -445,10 +515,17 @@ def build_ffmpeg_command(
     if not prof.strip_audio:
         cmd += ["-map", "0:a:0?"]
     cmd += ["-map_metadata", "0"]
-    cmd += (["-c:v", "copy"] if copy_video
-            else video_args(profile_name, fps, preset=preset, threads=threads, duration=duration))
-    cmd += audio_args(profile_name)
-    cmd += [*MUX_ARGS, "-f", "mp4", str(dst)]
+    cmd += (
+        ["-c:v", "copy"]
+        if copy_video
+        else video_args(
+            profile_name, fps, preset=preset, threads=threads,
+            duration=duration, force_compact_bframes=force_compact_bframes,
+        )
+    )
+    cmd += audio_args(profile_name, channels=audio_channels)
+    m_args = LONG_MUX_ARGS if force_long_mux else mux_args(duration, fps)
+    cmd += [*m_args, "-f", "mp4", str(dst)]
     return cmd
 
 
@@ -462,6 +539,8 @@ def export_delivery(
     min_savings_ratio: float = 0.05,
     silent: bool = False,
     preserve_tag_keys: tuple[str, ...] = ("AIGC",),
+    allow_sub1080: bool = False,
+    audio_channels: int | None = None,
 ) -> dict[str, Any]:
     """将源母版导出为流媒体交付版，自动验帧率/分辨率/时长/元数据/+faststart/体积不膨胀。"""
     if not src.is_file() or src.stat().st_size == 0:
@@ -481,7 +560,9 @@ def export_delivery(
     expected_tags = {k: src_tags[k] for k in preserve_tag_keys if k in src_tags}
 
     dst.parent.mkdir(parents=True, exist_ok=True)
-    errors, original = check_delivery_spec(src, profile_name, expected_tags=expected_tags, silent=silent)
+    errors, original = check_delivery_spec(
+        src, profile_name, expected_tags=expected_tags, silent=silent, allow_sub1080=allow_sub1080
+    )
     if not errors:
         if src.resolve() != dst.resolve():
             with tempfile.TemporaryDirectory(dir=dst.parent) as temp:
@@ -495,9 +576,33 @@ def export_delivery(
     tempdir = tempfile.TemporaryDirectory(dir=dst.parent)
     tmp = Path(tempdir.name) / "delivery.mp4"
     try:
-        cmd = build_ffmpeg_command(src, tmp, profile_name, fps=src_fps, preset=preset, threads=threads, copy_video=False, duration=src_dur)
+        cmd = build_ffmpeg_command(
+            src, tmp, profile_name, fps=src_fps, preset=preset, threads=threads,
+            copy_video=False, duration=src_dur, audio_channels=audio_channels,
+        )
         subprocess.run(cmd, check=True)
-        errs, metrics = check_delivery_spec(tmp, profile_name=profile_name, expected_tags=expected_tags, silent=silent)
+        errs, metrics = check_delivery_spec(
+            tmp, profile_name=profile_name, expected_tags=expected_tags,
+            silent=silent, allow_sub1080=allow_sub1080,
+        )
+        mode = "reencode"
+        prof = PROFILES[profile_name]
+        # 自动紧缩兜底：若边缘片长导致 moov 超过 max_moov_kb，自动升至 bf=8 + b-pyramid=none + 1s chunk 重编一次
+        if metrics.get("moov_kb", 0.0) > prof.max_moov_kb:
+            retry_tmp = tmp.with_name("delivery_compact.mp4")
+            retry_cmd = build_ffmpeg_command(
+                src, retry_tmp, profile_name, fps=src_fps, preset=preset, threads=threads,
+                copy_video=False, duration=max(src_dur, 601.0), audio_channels=audio_channels,
+                force_compact_bframes=8, force_long_mux=True,
+            )
+            subprocess.run(retry_cmd, check=True)
+            retry_tmp.replace(tmp)
+            errs, metrics = check_delivery_spec(
+                tmp, profile_name=profile_name, expected_tags=expected_tags,
+                silent=silent, allow_sub1080=allow_sub1080,
+            )
+            mode = "reencode-compact-moov"
+
         if abs(metrics.get("fps", 0) - src_fps) > 0.05:
             errs.append("Frame rate changed")
         if errs:
@@ -507,15 +612,20 @@ def export_delivery(
         if abs(metrics["duration_s"] - src_dur) > 0.35:
             raise RuntimeError(f"Output duration drifted: {src_dur:.2f}s -> {metrics['duration_s']:.2f}s")
 
-        mode = "reencode"
         # 体积保护：若已很小或未达最小缩小比例且源本身已是 H.264/yuv420p，尝试视频无损直拷仅瘦身音轨
         if metrics["bytes"] > int(src_bytes * (1.0 - min_savings_ratio)):
             if src_v.get("codec_name") == "h264" and src_v.get("pix_fmt") == "yuv420p":
                 fb_tmp = tmp.with_name("copy.mp4")
                 try:
-                    fb_cmd = build_ffmpeg_command(src, fb_tmp, profile_name, fps=src_fps, threads=threads, copy_video=True)
+                    fb_cmd = build_ffmpeg_command(
+                        src, fb_tmp, profile_name, fps=src_fps, threads=threads,
+                        copy_video=True, duration=src_dur, audio_channels=audio_channels,
+                    )
                     subprocess.run(fb_cmd, check=True)
-                    fb_errs, fb_metrics = check_delivery_spec(fb_tmp, profile_name=profile_name, expected_tags=expected_tags, silent=silent)
+                    fb_errs, fb_metrics = check_delivery_spec(
+                        fb_tmp, profile_name=profile_name, expected_tags=expected_tags,
+                        silent=silent, allow_sub1080=allow_sub1080,
+                    )
                     if not fb_errs and fb_metrics["bytes"] < metrics["bytes"]:
                         fb_tmp.replace(tmp)
                         metrics = fb_metrics
@@ -548,6 +658,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"))
     parser.add_argument("--fps", type=float)
     parser.add_argument("--require-aigc", action="store_true")
+    parser.add_argument("--allow-sub1080", action="store_true", help="兼容低于 1080p 短边的存量视频体检或历史适配")
+    parser.add_argument("--audio-channels", type=int, choices=[1, 2], default=None, help="覆盖音轨声道数（如 speech 双声道配乐 96k）")
     parser.add_argument("--self-test", action="store_true", help="运行内建正反例单测")
     args = parser.parse_args(argv)
     if args.self_test:
@@ -559,15 +671,29 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Intent checks require --check-only")
 
     if args.check_only:
-        errs, metrics = check_delivery_spec(args.input, profile_name=args.profile, silent=args.silent,
-                                             expected_size=tuple(args.size) if args.size else None,
-                                             expected_fps=args.fps, require_aigc=args.require_aigc)
+        errs, metrics = check_delivery_spec(
+            args.input,
+            profile_name=args.profile,
+            silent=args.silent,
+            expected_size=tuple(args.size) if args.size else None,
+            expected_fps=args.fps,
+            require_aigc=args.require_aigc,
+            allow_sub1080=args.allow_sub1080,
+        )
         print(json.dumps({"ok": not errs, "errors": errs, "metrics": metrics}, ensure_ascii=False, indent=2))
         return 0 if not errs else 1
 
     if not args.output:
         parser.error("Non-check mode requires -o / --output")
-    report = export_delivery(args.input, args.output, profile_name=args.profile, preset=args.preset, threads=args.threads)
+    report = export_delivery(
+        args.input,
+        args.output,
+        profile_name=args.profile,
+        preset=args.preset,
+        threads=args.threads,
+        allow_sub1080=args.allow_sub1080,
+        audio_channels=args.audio_channels,
+    )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 

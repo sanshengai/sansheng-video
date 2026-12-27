@@ -2,6 +2,18 @@
 
 ## [未发布]
 
+统一一步单代高清流媒体直出链路与超长片 `moov` 自适应保护，清零包内历史编码冲突、有损多代重压与辅助小字盲区；既有 CLI 参数保持向后兼容。
+
+**新增**
+- **超长片 `moov/ctts` 三级自适应保护与自动紧缩兜底** -- `scripts/export_web_delivery.py` 新增 `mux_args()`（默认 `-chunk_duration 500000`），在片长 `>420s`（或 `>12600` 帧）自动启用 `-bf 6` + `b-pyramid=none:bframes=6:b-adapt=0` + `-chunk_duration 1000000`，在 `>600s`（或 `>18000` 帧）升至 `-bf 8` + `b-pyramid=none:bframes=8:b-adapt=0`，消除硬编码 `-bf 3` 与 `bframes=6` 参数打架；`video_args(duration<=0)` 触发 `RuntimeWarning` 防漏传真实时长，`export_delivery()` 在边缘长片 `moov > max_moov_kb` 时自动紧缩重试。
+- **1080p 主画幅底线、720p+ 零 B 帧拦截与 `speech` 双声道配乐兼容** -- `check_delivery_spec()` 对 `drama` / `documentary` / `speech` 默认要求短边 `>=1080p`（显式 `--size W H` 或 `--allow-sub1080` 可按计划豁免），将非纯静矢量 `0 B-frame` 硬件劣化拦截扩展至短边 `>=720p`，并支持 `audio_args("speech", channels=2)` 输出 `96k Stereo`（`<=104 kbps` 红线内）。
+- **可读性辅助字号门禁与 `--strict-2pct` 严格流畅度档位** -- `scripts/check_readability.py` 新增 `'aux': 20`（兼容 `note/annotation/phonetic/gloss` 别名）并将 `'字号'` 纳入 `--strict-alignment` 非零退出阻断集合；`scripts/qa_delivery.py`、`scripts/qa_motion.py` 与 `scripts/svideo.py verify --check-motion` 统一支持 `--strict-2pct`（重复帧占比 `<=2%`）并自动探测挂载 `profile/`（通用默认响度对齐 `-16.0 LUFS`）。
+
+**修复与调整**
+- **老照片 Ken Burns 废除整数像素 `zoompan` 与 `-bf 0`** -- `scripts/source_review.py` 改用浮点双三次仿射亚像素缓推直通 `delivery.video_args()`，并默认校验源图物理尺寸 `>= round(target_w * zoom_end)`，原生通过 `qa_motion.py --still-zoom`。
+- **STEM 混血工具链消除尾帧定格与 `.wav` 拷贝缺陷** -- `scripts/stem_hybrid_kit.py` 废除 `1.5s` `tpad=stop_mode=clone` 凑时长（分幕时长缺口 `>0.35s` 直接报错），`composite_hybrid()` 接入 `export_web_delivery` 参数并在输入 `.wav` / 非 48kHz 音频时自动编码为合规 `48kHz AAC`。
+- **稀疏叠加合并为单代提取与硬件草稿隔离** -- `scripts/assemble_edl.py` 与 `scripts/svideo.py build --assemble` 将 `overlay_tracks` 下沉至命中镜头的单次分段提取编码，消除整片三代重压；`scripts/render_overlay.py` 与 `scripts/conform.py` 禁止 `--hw-encode` 用于正式交付（仅显式 `--draft-preview` 允许草稿硬编并写入 `draft_preview_only=1` 防误交付）。
+
 ## [5.2.0] -- 2026-12-27
 
 加固 1080p 单档高清交付质量门禁与内嵌文字可读性规范，拦截硬件编码器无 B 帧低码率劣化流，并提升高动态剧情与古风画面的峰值码率余量；全部现有 CLI 参数向后兼容。

@@ -189,3 +189,17 @@ def test_qa_motion_zoompan_staircase_vs_subpixel_zoom_and_svideo_verify(tmp_path
     # Verify svideo.py verify --check-motion passes on good_zoom and fails on bad_zoom!
     assert svideo.main(["verify", "--video", str(good_zoom), "--plan", str(plan_json), "--check-motion"]) == 0
     assert svideo.main(["verify", "--video", str(bad_zoom), "--plan", str(plan_json), "--check-motion"]) == 1
+
+    # Verify source_review.render_photo_ken_burns rejects undersized source images and passes qa_motion --still-zoom!
+    import source_review as sr
+    import pytest as _pt
+    with _pt.raises(ValueError, match="smaller than required"):
+        sr.render_photo_ken_burns(img_p, tmp_path / "undersized_kb.mp4", duration_s=2.0, width=1920, height=1080, fps=30, zoom_end=1.08)
+
+    # High-res photo >= round(640 * 1.08) x round(360 * 1.08) renders smooth sub-pixel clip passing qa_motion --still-zoom & --strict-2pct!
+    hi_img_p = tmp_path / "chart_hires.png"
+    im.resize((720, 405), resample=Image.Resampling.BICUBIC).save(hi_img_p)
+    kb_mp4 = sr.render_photo_ken_burns(
+        hi_img_p, tmp_path / "kb_subpixel.mp4", duration_s=2.5, width=640, height=360, fps=30, zoom_end=1.06
+    )
+    assert qa_motion.main([str(kb_mp4), "--still-zoom", "--strict-2pct", "--fail-on-issues"]) == 0

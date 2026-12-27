@@ -46,6 +46,41 @@ def test_sparse_overlay_renders_cards_and_rejects_empty(tmp_path):
     except ValueError:
         pass
 
+    # Anti-example: --hw-encode without --draft-preview must be rejected on both render_overlay & conform
+    import conform as cf
+    for fn, args in (
+        (ro.apply_sparse_overlays, (base, overlays, tmp_path / "hw_ovl.mp4")),
+        (cf.conform_clip, (base, tmp_path / "hw_cf.mp4")),
+    ):
+        try:
+            fn(*args, hw_encode=True)
+            assert False, f"expected ValueError for hw_encode without draft_preview on {fn}"
+        except ValueError as exc:
+            assert "HW_ENCODE_FORBIDDEN_FOR_DELIVERY" in str(exc)
+
+
+def test_assemble_edl_single_generation_sparse_overlays(tmp_path):
+    import assemble_edl
+    s1 = _make_video(tmp_path / "s1.mp4", dur_s=3.5)
+    s2 = _make_video(tmp_path / "s2.mp4", dur_s=3.5)
+    edl = {
+        "metadata": {"fps": 30, "width": 640, "height": 360, "total_duration": 4.0},
+        "audio_mode": "silent",
+        "scenes": [
+            {"id": "c1", "source": str(s1), "source_in": 0.2, "source_out": 2.2, "timeline_start": 0.0, "timeline_end": 2.0},
+            {"id": "c2", "source": str(s2), "source_in": 0.2, "source_out": 2.2, "timeline_start": 2.0, "timeline_end": 4.0},
+        ],
+        "overlay_tracks": [
+            {"timeline_start": 0.4, "timeline_end": 1.6, "spec": {"template": "corner_citation", "props": {"text": "资料画面：Archive"}}},
+        ],
+    }
+    edl_p = tmp_path / "edl.json"
+    edl_p.write_text(json.dumps(edl), encoding="utf-8")
+    out_p = tmp_path / "single_gen_ovl.mp4"
+    assemble_edl.assemble(str(edl_p), output_path=str(out_p), audio_mode="silent", profile="drama", apply_overlays=True)
+    assert out_p.is_file()
+    assert ro._probe_baked_overlay_tag(out_p) is True
+
 
 def test_svideo_cli_capabilities_plan_and_verify(tmp_path, capsys):
     assert svideo.main(["capabilities"]) == 0

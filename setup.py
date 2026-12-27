@@ -5,7 +5,7 @@ import argparse, importlib.util, json, os, shutil, subprocess, sys
 ROOT = Path(__file__).resolve().parent
 
 def profile(path=None):
-    value = path or os.environ.get("SANSHENG_VIDEO_PROFILE_DIR")
+    value = path or os.environ.get("SANSHENG_VIDEO_PROFILE_DIR") or _read_env("SANSHENG_VIDEO_PROFILE_DIR")
     if not value and (ROOT / "profile").exists():
         value = ROOT / "profile"  # User-created, gitignored local profile/link.
     if not value:

@@ -30,18 +30,19 @@ python3 scripts/stem_hybrid_kit.py tokenize-math "当 x^2 + 1 = 0 时无实根"
 # 3. 解析 manimgx inspect 几何日志，发现真实 2D 重叠或越界即非零退出阻断
 python3 scripts/stem_hybrid_kit.py check-inspect inspect.log
 
-# 4. 将 ManimGX 分幕 VFR 成片按目标时长转为恒定帧率 CFR 并无损拼接
+# 4. 将 ManimGX 分幕 VFR 成片按目标时长转为恒定帧率 CFR 并无损拼接（超 0.35s 时长缺口直接报错，禁克隆尾帧凑秒）
 python3 scripts/stem_hybrid_kit.py concat-acts acts.json --fps 30 --out stage_cfr.mp4
 
-# 5. 校验偶数尺寸与视口边界后，把中央舞台无损叠轨进 HyperFrames 外壳与最终音轨
+# 5. 校验偶数尺寸与视口边界后，把中央舞台叠轨进 HyperFrames 外壳并按交付档位一步直出（.wav 自动编 48kHz AAC）
 python3 scripts/stem_hybrid_kit.py composite \
-  --shell shell.mp4 --stage stage_cfr.mp4 --x 120 --y 160 --audio mix.wav --out master.mp4
+  --shell shell.mp4 --stage stage_cfr.mp4 --x 120 --y 160 --start 3.8 --end 282.8 \
+  --audio mix.wav --profile speech --out final.mp4
 
 # 6. 按角色无损微提速配音（保持原音高，消除偏慢拖沓感）
 python3 scripts/stem_hybrid_kit.py tune-tempo host_line.wav -o host_tuned.wav --speed 1.10
 
-# 7. 写完元数据/合规标识后无损压缩 faststart moov 索引，确保 5--9 分钟成片 moov < 512 KB
-python3 scripts/stem_hybrid_kit.py compact-moov master.mp4 -o master.mp4 --chunk-us 500000
+# 7. 外部补写元数据后如需无损紧缩 faststart moov 索引，确保长成片 moov <= 512 KB
+python3 scripts/stem_hybrid_kit.py compact-moov final.mp4 -o final.mp4 --chunk-us 500000
 ```
 
 纯前端 B1 校验与组件生成直接调用 `scripts/stem_kit.py`。
@@ -51,7 +52,7 @@ python3 scripts/stem_hybrid_kit.py compact-moov master.mp4 -o master.mp4 --chunk
 1. **VFR 输出必转 CFR**：ManimGX 渲染出的分幕视频偶发可变帧率（VFR），直接拼接会造成后半段音画累计漂移；必须经 `stem_hybrid_kit.py concat-acts` 统一转恒定 30fps 后再叠轨。
 2. **`TransformMatchingTex` 崩溃规避**：部分带复杂上下标或分组的公式在 0.1.x 下触发 `ghost_to` 空引用异常；遇到时改用显式 `TransformFromCopy` 或拆分前后两式局部变换。
 3. **绝对时钟对齐**：每个分幕场景（`TimedScene`）按配音词级时间戳的绝对起点/终点编排，不累加相对 `wait()` 误差。
-4. **交付接回主链**：`composite` 产出 `master.mp4` 后，照常执行 [delivery-and-qa.md](delivery-and-qa.md) 的 `qa_delivery.py`、流媒体导出、封面导出与干净上下文独立评审。
+4. **交付接回主链**：`composite` 直接调用 `export_web_delivery` 参数一步产出合规成片 `final.mp4`，随后照常执行 [delivery-and-qa.md](delivery-and-qa.md) 的 `export_web_delivery.py --check-only`、`qa_delivery.py`、封面导出与干净上下文独立评审。
 5. **后期写元数据后 `moov` 膨胀坑**：对 5--9 分钟 30fps 成片执行 `ffmpeg -c copy -movflags +faststart` 补写元数据标签时，若不指定 `-chunk_duration`，样本表碎片化易把 `moov` 撑过 512 KB 拖慢首帧秒开；`composite` 与 `compact-moov` 默认开启 `-chunk_duration 500000` 并保留 `-map_metadata 0`。
 
 ## 五、紧凑思维推演节奏与双人配音实战要点

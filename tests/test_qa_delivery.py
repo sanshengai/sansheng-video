@@ -207,7 +207,7 @@ class PureFunctionTests(unittest.TestCase):
         self.assertEqual(qa.resolve_targets(PROFILE, 'bilibili')['target_lufs'], -16.0)
         self.assertEqual(qa.resolve_targets(PROFILE, 'true_peak_max')['target_lufs'], -16.0)
         self.assertEqual(qa.resolve_targets(None, 'douyin')['target_lufs'], -14.0)
-        self.assertEqual(qa.resolve_targets({'delivery': {}}, None)['target_lufs'], -14.0)
+        self.assertEqual(qa.resolve_targets({'delivery': {}}, None)['target_lufs'], -16.0)
         self.assertEqual(qa.resolve_targets({}, 'xhs')['true_peak_max'], -1.0)
         # 中文平台名与 check_brief 同一套别名，不会悄悄退回 default
         self.assertEqual(qa.resolve_targets(PROFILE, '视频号')['target_lufs'], -16.0)

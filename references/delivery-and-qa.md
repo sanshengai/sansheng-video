@@ -3,7 +3,7 @@
 ## 一、从第一集直接交付
 
 - 开工时在制作单写明 [交付档位](standards.md#视频交付档位)、画幅、帧率、声音、封面及标识要求。首集验收后沿用参数，换模板、时间线或编码参数需重验。单集输出成片、封面与验收记录。记录档位、实测数据和最终文件摘要，网页、App、归档和冷备按同一摘要取件。
-- `svideo.py build --assemble --delivery-profile drama` 或 `assemble_edl.py --profile drama` 默认直接交付。自定义渲染器在最后一次产生像素的 FFmpeg 命令接入 `video_args(profile, fps, duration=seconds)`、`audio_args(profile, silent=...)` 和 `MUX_ARGS`。沿用元数据，混音尽量直拷视频，合格文件只读核验。用 `require_delivery` 绑定尺寸、帧率、静音意图和必要标签，再写回执。逐集失败即停，修复后从失败集继续。
+- `svideo.py build --assemble --delivery-profile drama` 或 `assemble_edl.py --profile drama [--apply-overlays]` 默认一步单代直接交付（含 `overlay_tracks` 时仅在命中的镜头片段上单次合成编码，不产生全片多代重压）。自定义渲染器在最后一次产生像素的 FFmpeg 命令接入 `video_args(profile, fps, duration=seconds)`（必传真实片长 `duration`，以便 `>420s` / `>600s` 超长片自动开启 `b-pyramid=none` 与 `-bf 6/8` 控制 `ctts/moov ≤ 512 KiB`）、`audio_args(profile, silent=..., channels=...)` 和 `mux_args(duration, fps)`（含 `-chunk_duration 500000/1000000`）。沿用元数据，混音直拷视频，合格文件只读核验。用 `require_delivery` 绑定尺寸、帧率、静音意图和必要标签，再写回执。逐集失败即停，修复后从失败集继续。
 - 仅二次剪辑或另有规格时用 `assemble_edl.py --profile master`。审后嵌封面在最终合成时完成，临时中间片验收后按项目约定清理。外部渲染器无法控制编码时，在该集签收前检查输出，只有不合规时从原始输出适配一次。高质量 HyperFrames 路线会在签署摘要前执行此步骤。
 - 横竖 WebP 封面（横 `1200×675`/`640×360`、竖 `720×1280`/`360×640` WebP，体积上限 350/120 KB，宽高比偏差 >2% 拒绝，内容 SHA-8 命名）。
 
@@ -18,9 +18,9 @@ python3 scripts/export_web_delivery.py --check-only final.mp4 --profile drama --
 python3 scripts/export_covers.py cover_master.png --out-dir covers/ --stem ep01-16x9 [--profile-dir <dir>]
 python3 scripts/export_covers.py --check-only covers/
 
-# 3. 完整技术 QA（响度/真峰值、黑帧/冻结帧、四象限中心 ROI 流畅度、切点与三张联系表）
-python3 scripts/qa_delivery.py final.mp4 [--timeline timeline.json] --out qa/ [--fail-on-stutter] [--profile-dir <dir>]
-python3 scripts/qa_motion.py final.mp4 [--timeline timeline.json] --fail-on-issues
+# 3. 完整技术 QA（自动探测挂载 profile/；支持 --strict-2pct 强制运动窗重复帧 <= 2%）
+python3 scripts/qa_delivery.py final.mp4 [--timeline timeline.json] --out qa/ [--fail-on-stutter] [--strict-2pct] [--profile-dir <dir>]
+python3 scripts/qa_motion.py final.mp4 [--timeline timeline.json] [--strict-2pct] --fail-on-issues
 ```
 
 ### 封面与首帧约定
