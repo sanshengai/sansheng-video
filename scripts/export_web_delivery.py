@@ -43,16 +43,16 @@ class DeliveryProfile:
 
 
 PROFILES: dict[str, DeliveryProfile] = {
-    # 剧情短片、动漫短剧、产品宣传片、文章视频（立体声配乐 + 高动态画面）
+    # 剧情短片、古风/人文长片、动漫短剧、产品宣传片、文章视频（立体声配乐 + 高动态画面黄金单档）
     "drama": DeliveryProfile(
         name="drama",
-        crf=20,
-        maxrate_kbps=2200,
-        bufsize_kbps=4400,
+        crf=19,
+        maxrate_kbps=2800,
+        bufsize_kbps=5600,
         gop_seconds=2.0,
         audio_kbps=96,
         audio_channels=2,
-        max_total_kbps=2800,
+        max_total_kbps=3000,
         max_audio_kbps=136,
         max_gop_seconds=3.5,
         max_moov_kb=512,
@@ -112,7 +112,7 @@ def ffprobe_media(path: Path) -> dict[str, Any]:
             "error",
             "-show_entries",
             "format=duration,bit_rate,size:format_tags:"
-            "stream=codec_type,codec_name,profile,level,width,height,r_frame_rate,avg_frame_rate,pix_fmt,bit_rate,sample_rate,channels",
+            "stream=codec_type,codec_name,profile,level,has_b_frames,width,height,r_frame_rate,avg_frame_rate,pix_fmt,bit_rate,sample_rate,channels",
             "-of",
             "json",
             str(path),
@@ -290,6 +290,9 @@ def check_delivery_spec(
         "duration_s": round(dur, 3),
         "total_kbps": total_kbps,
         "video_codec": v.get("codec_name") if v else None,
+        "video_profile": v.get("profile") if v else None,
+        "video_level": v.get("level") if v else None,
+        "has_b_frames": v.get("has_b_frames") if v else None,
         "fps": _detect_fps(v) if v else None,
         "sample_rate": int(a.get("sample_rate") or 0) if a else None,
         "pix_fmt": v.get("pix_fmt") if v else None,
@@ -319,6 +322,13 @@ def check_delivery_spec(
             errors.append(f"Frame rate differs from plan {expected_fps}")
         if v.get("profile") != "High" or not 0 < int(v.get("level") or 0) <= 42:
             errors.append("Expected H.264 High, level at most 4.2")
+        vw, vh = int(v.get("width") or 0), int(v.get("height") or 0)
+        b_frames = int(v.get("has_b_frames") or 0)
+        if (vw >= 1920 or vh >= 1920) and b_frames <= 0 and total_kbps >= 700.0:
+            errors.append(
+                f"1080p stream has 0 B-frames at {total_kbps} kbps (>= 700 kbps static-vector floor); "
+                "re-encode with software libx264 (-bf 3)"
+            )
     if require_aigc and not str(tags.get("AIGC", "")).strip():
         errors.append("Missing AIGC metadata")
     if not boxes["moov_before_mdat"]:
@@ -367,7 +377,7 @@ def _detect_fps(video_stream: dict[str, Any] | None) -> float:
     return 0.0
 
 
-def video_args(profile_name: str = "drama", fps: float = 30, *, preset: str = "medium",
+def video_args(profile_name: str = "drama", fps: float = 30, *, preset: str = "slow",
                threads: int = 4, duration: float = 0, segment_seconds: float | None = None) -> list[str]:
     """Attach at the last pixel-producing stage. Preserve the timeline clock."""
     prof = PROFILES[profile_name]
@@ -377,7 +387,7 @@ def video_args(profile_name: str = "drama", fps: float = 30, *, preset: str = "m
     # Avoid unnecessary composition-time tables on long movies.
     settings = []
     if profile_name == "drama":
-        settings += ["aq-mode=1", "aq-strength=0.5", "psy-rd=0.75,0.0"]
+        settings += ["aq-mode=1", "aq-strength=0.6", "psy-rd=0.80,0.0"]
     if duration * fps > 13500:
         settings += ["b-pyramid=none", "bframes=6", "b-adapt=0"]
     # A fresh VBV buffer for every short shot can overshoot the whole-film
@@ -391,7 +401,7 @@ def video_args(profile_name: str = "drama", fps: float = 30, *, preset: str = "m
     compact = ["-x264-params", ":".join(settings)] if settings else []
     return ["-c:v", "libx264", "-preset", preset, "-crf", str(prof.crf),
             "-maxrate", f"{prof.maxrate_kbps}k", "-bufsize", f"{prof.bufsize_kbps}k",
-            "-profile:v", "high", "-level:v", "4.2", *compact,
+            "-profile:v", "high", "-level:v", "4.2", "-bf", "3", *compact,
             "-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
             "-pix_fmt", "yuv420p", "-threads", str(threads)]
 
@@ -423,7 +433,7 @@ def build_ffmpeg_command(
     profile_name: str,
     *,
     fps: float = 24.0,
-    preset: str = "medium",
+    preset: str = "slow",
     threads: int = 4,
     copy_video: bool = False,
     duration: float = 0,
@@ -447,7 +457,7 @@ def export_delivery(
     dst: Path,
     *,
     profile_name: str = "drama",
-    preset: str = "medium",
+    preset: str = "slow",
     threads: int = 4,
     min_savings_ratio: float = 0.05,
     silent: bool = False,
@@ -528,17 +538,23 @@ def export_delivery(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input", type=Path, help="源视频路径（或待校验路径）")
+    parser.add_argument("input", nargs="?", type=Path, help="源视频路径（或待校验路径）")
     parser.add_argument("-o", "--output", type=Path, help="输出流媒体交付版路径")
     parser.add_argument("--profile", default="drama", choices=sorted(PROFILES))
-    parser.add_argument("--preset", default="medium", choices=["fast", "medium", "slow"])
+    parser.add_argument("--preset", default="slow", choices=["fast", "medium", "slow"])
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--check-only", action="store_true", help="仅做流媒体交付红线校验，不转码")
     parser.add_argument("--silent", action="store_true", help="验收明确无声的成片")
     parser.add_argument("--size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"))
     parser.add_argument("--fps", type=float)
     parser.add_argument("--require-aigc", action="store_true")
+    parser.add_argument("--self-test", action="store_true", help="运行内建正反例单测")
     args = parser.parse_args(argv)
+    if args.self_test:
+        test_file = Path(__file__).resolve().parents[1] / "tests" / "test_export_web_delivery.py"
+        return subprocess.call([sys.executable, "-m", "pytest", "-q", str(test_file)])
+    if args.input is None:
+        parser.error("the following arguments are required: input (or --self-test)")
     if not args.check_only and (args.silent or args.size or args.fps is not None or args.require_aigc):
         parser.error("Intent checks require --check-only")
 

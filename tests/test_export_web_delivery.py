@@ -141,3 +141,50 @@ def test_metadata_and_empty_rejection(tmp_path):
     assert any("AIGC" in err for err in errors)
     with pytest.raises(ValueError, match="In-place"):
         ewd.export_delivery(path, path)
+
+
+def test_rejects_baseline_and_1080p_zero_bframe_hardware_degradation(tmp_path: Path):
+    # 反例 1：Constrained Baseline 必须被拒
+    base = tmp_path / "baseline.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=3",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+        "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "baseline", "-bf", "0", "-crf", "23",
+        "-g", "60", "-keyint_min", "60", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "2",
+        "-movflags", "+faststart", str(base),
+    ], check=True)
+    errs_base, _ = ewd.check_delivery_spec(base, profile_name="drama")
+    assert any("High" in e for e in errs_base)
+
+    # 反例 2：1080p High@4.2 但无 B 帧（has_b_frames=0，>= 700 kbps）的低码硬件劣化流必须被拒
+    hw_0bf = tmp_path / "hw_1080p_0bf.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30:duration=3",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+        "-vf", "noise=alls=14:allf=t",
+        "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level:v", "4.2",
+        "-bf", "0", "-b:v", "1450k", "-maxrate", "1600k", "-bufsize", "3200k",
+        "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "2",
+        "-movflags", "+faststart", str(hw_0bf),
+    ], check=True)
+    errs_0bf, _ = ewd.check_delivery_spec(hw_0bf, profile_name="drama")
+    assert any("0 B-frames" in e for e in errs_0bf)
+
+    # 正例：纯静态矢量 1080p（< 700 kbps）命中白名单正常通过
+    static_1080 = tmp_path / "static_1080p.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "color=c=white:size=1920x1080:rate=24:duration=3",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+        "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level:v", "4.2",
+        "-bf", "0", "-crf", "24", "-g", "48", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "1",
+        "-movflags", "+faststart", str(static_1080),
+    ], check=True)
+    errs_static, m_static = ewd.check_delivery_spec(static_1080, profile_name="speech")
+    assert m_static["total_kbps"] < 700.0
+    assert errs_static == []
