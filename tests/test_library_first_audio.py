@@ -115,3 +115,73 @@ def test_build_refuses_when_a_cue_is_unresolved(tmp_path, capsys):
     plan["audio_cues"] = [{"id": "bgm", "kind": "music", "brief": "x"}]
     rc, out = build(tmp_path, plan, n)
     assert rc == 1 and not out.exists() and "bgm: unresolved" in capsys.readouterr().out
+
+
+def pinned(s):
+    return dict(id="step",kind="sfx",role="foley",asset_id="tick",locked=True,at_s=[.2,.75,1.3,1.85],
+                resolved=dict(asset_id="tick",file_path=str(s),sha256=svideo.ae.sha(s),rights_tier="R0",license_id="Self"))
+
+
+@pytest.mark.parametrize("at", [None, [], -1, [1,1], [True], [4], float("nan")])
+def test_invalid_event_times(tmp_path, at):
+    s = tmp_path/"s"; s.write_bytes(b"x")
+    with pytest.raises(ValueError):
+        svideo.ae.events([{**pinned(s),"at_s":at}],4)
+
+
+def test_skip_and_lock(tmp_path):
+    s = tmp_path/"s"; s.write_bytes(b"x")
+    c = pinned(s)
+    assert svideo.ae.events([dict(c,skip=True),dict(c,sound_mode="source")],4)==[]
+    for key,value in [("asset_id","other"),("sha256","stale"),("role","narration")]:
+        with pytest.raises(ValueError):
+            svideo.ae.events([dict(c,**{key:value})],4)
+    s.write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        svideo.ae.events([c],4)
+
+
+def test_four_events_without_voice_and_derived_mix(tmp_path):
+    import compare_audio
+    plan, n, s = small_film(tmp_path)
+    c = pinned(s)
+    plan["audio_cues"] = [c,dict(c,id="skip",skip=True)]
+    p = tmp_path/"plan.json"; p.write_text(json.dumps(plan))
+    out,edl = tmp_path/"result.mp4",tmp_path/"edl.json"
+    assert not svideo.main(["build",str(p),"--assemble","--out-edl",str(edl),
+                            "--out-mp4",str(out),"--stems-dir",str(tmp_path/"stems")])
+    verify = ["verify","--plan",str(p),"--edl",str(edl),"--video",str(out)]
+    assert not svideo.main(verify)
+    receipt = json.loads(out.with_suffix(".mix.json").read_text())
+    assert len(receipt["library_tracks"])==4
+    assert all(level(out,t,.2)>-42 for t in c["at_s"])
+    rerender = tmp_path/"other.mp4"
+    plan["locked_stems"] = {"foley":receipt["stems"]["foley"]["sha256"]}
+    p.write_text(json.dumps(plan))
+    assert not svideo.main(["mix","--video",str(out),"--plan",str(p),"--out-mp4",str(rerender),
+                            "--stems-dir",str(tmp_path/"new_stems")])
+    assert json.loads(rerender.with_suffix(".mix.json").read_text())["source_audio"]=="preserve"
+    comp = compare_audio.compare(n,out,0,2,tmp_path/"ab")
+    assert abs(comp["clips"][0]["lufs"]-comp["clips"][1]["lufs"]) <= .3
+    with pytest.raises(ValueError):
+        compare_audio.compare(n,out,0,0,tmp_path/"bad")
+    (tmp_path/"stems"/"foley.wav").write_bytes(b"changed")
+    assert svideo.main(verify)==1
+    c["at_s"][1] += .1
+    p.write_text(json.dumps(plan))
+    assert svideo.main(verify)==1
+
+
+def test_fails_closed_if_library_revokes(tmp_path):
+    _,_,s = small_film(tmp_path)
+    c = pinned(s)
+    c["resolved"]["library_usage"] = 1
+    with pytest.raises(ValueError,match="no longer available"):
+        svideo._live_library(dict(project="episode",audio_cues=[c]),make_profile(tmp_path))
+
+
+def test_never_substitute_for_a_locked_cue(tmp_path):
+    tool = svideo._discover_library_tool(make_profile(tmp_path))
+    for pin in ("","different"):
+        with pytest.raises(ValueError,match="locked"):
+            svideo._resolve_plan_audio_cues(dict(audio_cues=[dict(brief="known",locked=True,asset_id=pin)]),None,tool)

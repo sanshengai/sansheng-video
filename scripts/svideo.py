@@ -54,6 +54,7 @@ import source_ledger as sl
 import source_triage as triage
 import unitctl
 import validate_edl
+import audio_events as ae
 
 
 def _load_setup_mod():
@@ -110,9 +111,33 @@ def _ask_library(tool: Path, cues: list[dict[str, Any]], project: str) -> list[d
         results = json.loads(proc.stdout)["results"]
     except (ValueError, KeyError, TypeError):
         raise SystemExit(f"media library tool failed: {(proc.stderr or proc.stdout).strip()[:400]}")
-    if not isinstance(results, list) or len(results) != len(cues):
+    if proc.returncode or not isinstance(results, list) or len(results) != len(cues):
         raise SystemExit("media library tool returned a mismatched result count")
+    if any(c.get("commercial") and r.get("status")=="matched" and
+           (r.get("selected") or {}).get("commercial_checked") is not True for c,r in zip(cues, results)):
+        raise ValueError("library must explicitly confirm commercial clearance")
     return results
+
+
+def _live_library(plan, profile_dir, output=None):
+    pairs = [(c,c["resolved"]) for c in plan.get("audio_cues", [])
+             if not ae.skipped(c) and (c.get("resolved") or {}).get("library_usage") == 1]
+    if not pairs:
+        return
+    tool = _discover_library_tool(profile_dir)
+    if not tool or not str(plan.get("project") or "").strip():
+        raise ValueError("library selection requires its original profile and project")
+    request = [dict(kind=c.get("kind","music"), asset_id=sel["asset_id"],
+                    commercial=bool(plan.get("commercial") or c.get("commercial")),
+                    lookup_only=output is None, used_in=str(output) if output else None,
+                    expected_sha256=sel["sha256"]) for c,sel in pairs]
+    answers = _ask_library(tool, request, plan["project"])
+    for (_,sel), answer in zip(pairs, answers):
+        now = answer.get("selected") or {}
+        keys = ("asset_id","sha256","file_path","rights_tier","license_id","credit","creator",
+                "source_page","attribution_placement","attribution_required")
+        if answer.get("status") != "matched" or any(sel.get(k)!=now.get(k) for k in keys):
+            raise ValueError("library item changed or no longer available: " + sel["asset_id"])
 
 
 def _unresolved_audio(cues: list[Any]) -> list[str]:
@@ -122,7 +147,7 @@ def _unresolved_audio(cues: list[Any]) -> list[str]:
         if not isinstance(c, dict):
             bad.append(f"cue-{i + 1}: not an object"); continue
         name, sel = str(c.get("id") or f"cue-{i + 1}"), c.get("resolved")
-        if c.get("skip"):
+        if ae.skipped(c):
             continue
         if not isinstance(sel, dict) or not sel.get("file_path"):
             bad.append(f"{name}: unresolved")
@@ -130,7 +155,7 @@ def _unresolved_audio(cues: list[Any]) -> list[str]:
             bad.append(f"{name}: file missing")
         elif c.get("kind", "music") != "music" and c.get("at_s") is None:
             bad.append(f"{name}: no at_s")
-    if sum(1 for c in cues if isinstance(c, dict) and c.get("kind", "music") == "music" and not c.get("skip")) > 1:
+    if sum(1 for c in cues if isinstance(c, dict) and c.get("kind", "music") == "music" and not ae.skipped(c)) > 1:
         bad.append("more than one music cue: this command mixes one continuous track; pre-edit the music or mix with mix_production_audio.py")
     return bad
 
@@ -144,12 +169,18 @@ def _unwrap_plan(raw: dict[str, Any]) -> dict[str, Any]:
 def _resolve_plan_audio_cues(plan: dict[str, Any], catalog_path: Path | None, tool: Path | None = None) -> dict[str, Any]:
     """Batch-resolve every unresolved cue in `plan['audio_cues']` and write results back in place."""
     if tool is not None:
-        todo = [(i, c) for i, c in enumerate(plan.get("audio_cues") or []) if isinstance(c, dict) and not c.get("resolved") and not c.get("skip")]
-        answers = _ask_library(tool, [{"under_dialogue": c.get("kind", "music") == "music", **c, "id": str(c.get("id") or f"cue-{i + 1}")} for i, c in todo],
+        todo = [(i, c) for i, c in enumerate(plan.get("audio_cues") or []) if isinstance(c, dict) and not c.get("resolved") and not ae.skipped(c)]
+        if any(c.get("used_in") for _,c in todo):
+            raise ValueError("only a completed mix can register use")
+        if any(c.get("locked") and not c.get("asset_id") for _,c in todo):
+            raise ValueError("locked sound needs an asset_id")
+        answers = _ask_library(tool, [{"under_dialogue": c.get("kind", "music") == "music", **c, "commercial": bool(plan.get("commercial") or c.get("commercial")), "id": str(c.get("id") or f"cue-{i + 1}")} for i, c in todo],
                                str(plan.get("project") or "")) if todo else []
         missing = []
         for (i, cue), ans in zip(todo, answers):
             if ans.get("status") == "matched":
+                if cue.get("locked") and ans["selected"].get("asset_id")!=cue.get("asset_id"):
+                    raise ValueError("locked item changed; use its full identifier")
                 cue["resolved"], cue["match_tier"] = ans["selected"], ans.get("match_tier")
                 cue.pop("gap_receipt", None)
             else:
@@ -164,7 +195,7 @@ def _resolve_plan_audio_cues(plan: dict[str, Any], catalog_path: Path | None, to
     project = str(plan.get("project") or "")
 
     for idx, cue in enumerate(plan.get("audio_cues") or []):
-        if not isinstance(cue, dict) or cue.get("resolved"):
+        if not isinstance(cue, dict) or ae.skipped(cue) or cue.get("resolved"):
             continue
         kind = str(cue.get("kind") or "music")
         ares = ar.resolve_audio(
@@ -194,6 +225,84 @@ def _resolve_plan_audio_cues(plan: dict[str, Any], catalog_path: Path | None, to
     return {"catalog": str(catalog_path), "matched": matched, "gaps": gaps}
 
 
+def _mix_events(args, data, tracks, cur_video, out_mp4, duration, source_audio):
+    result = {}
+    work_root = out_mp4.parent / (out_mp4.stem + ".inputs")
+    work_root.mkdir(parents=True, exist_ok=False)
+    bgm_cue = next((c for c in data.get("audio_cues", []) if not ae.skipped(c) and c.get("kind","music")=="music"), None)
+    sfx_list = [t for t in tracks if t["kind"] != "music"]
+    narration = args.narration or work_root / "_no_voice.wav"
+    if not args.narration:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                        "-t", "0.01", str(narration)], check=True)
+    if bgm_cue is None:
+        # No music is a valid choice; narration and SFX must still reach the film
+        stitched_bgm, sel_bgm = work_root / "_no_music.wav", {}
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t",
+                        f"{duration + 0.5:.3f}", str(stitched_bgm)], check=True)
+    else:
+        sel_bgm = bgm_cue["resolved"]
+        stitched_bgm = work_root / "_stitched_bgm.wav"
+        with contextlib.redirect_stdout(sys.stderr):
+            bgm_stitcher.stitch_bgm(
+                Path(sel_bgm["file_path"]), stitched_bgm,
+                target_duration_s=duration + 0.5,
+                loop_window_ms=sel_bgm.get("loop_window_ms"),
+            )
+    intervals = []
+    if args.narration:
+        intervals = (json.loads(args.speech_intervals.read_text(encoding="utf-8")) if args.speech_intervals
+                     else [[0.0, min(duration,
+                                     float(mpa.probe(narration.resolve())["format"]["duration"]))]])
+    with contextlib.redirect_stdout(sys.stderr):
+        mix_res = mpa.mix(
+            cur_video, narration.resolve(), stitched_bgm, out_mp4,
+            intervals,
+            source_audio=source_audio, parent_receipt=getattr(args, "parent_receipt", None),
+            narration_gain=1.0 if args.narration else 0.0, stems_dir=args.stems_dir,
+            locked_stems=data.get("locked_stems"), library_tracks=tracks,
+            vocal_eq_nudge=(sel_bgm.get("dialogue_fit") == "duck_required"),
+            normalize_lufs=args.target_lufs,
+            sfx_cues=sfx_list, profile=args.delivery_profile,
+        )
+    result["output_mp4"] = str(out_mp4)
+    result["mix_duration_s"] = mix_res["duration"]
+    result["sfx_mixed"] = len(sfx_list)
+    result["music_mixed"] = bool(sel_bgm)
+    return result
+
+
+def _mix_existing(args):
+    data = _unwrap_plan(json.loads(args.plan.read_text(encoding="utf-8")))
+    cues = data.get("audio_cues") or []
+    lost = _unresolved_audio(cues)
+    if lost:
+        raise ValueError(str(lost))
+    video = conform.probe_video(args.video)
+    duration = float(video["duration_s"])
+    tracks = ae.events(cues, duration)
+    if not tracks and not args.narration:
+        raise ValueError("nothing to mix; retain the original")
+    _live_library(data, args.profile_dir)
+    out = args.out_mp4.resolve()
+    if tracks:
+        # Existing renders have their own picture ledger. Validate audio independently.
+        sound = dict(data, shots=[], clock=dict(fps_num=1000, fps_den=1, audio_hz=48000,
+                                               duration_frames=round(duration*1000)))
+        check = rights.enforce_plan_rights(sound)
+        if not check["ok"]:
+            raise ValueError("audio rights check failed: " + str(check.get("blocked_shots")))
+    result = _mix_events(args, data, tracks, args.video, out, duration, args.source_audio)
+    if tracks:
+        folder = out.parent / (out.stem + ".inputs")
+        (folder/"audio-ledger.json").write_text(json.dumps(check["ledger"],ensure_ascii=False,indent=2),encoding="utf8")
+        (folder/"ATTRIBUTION.md").write_text(sl.render_attribution_md(check["ledger"]),encoding="utf8")
+        ae.check_mix(out, tracks)
+        _live_library(data, args.profile_dir, out)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -213,6 +322,8 @@ def main(argv: list[str] | None = None) -> int:
     p_res.add_argument("--verdicts", type=Path, default=None, help="VLM visual review verdicts JSON")
     p_res.add_argument("--dry-run", action="store_true")
     p_res.add_argument("--audio-catalog", type=Path, default=None, help="Audio catalog_v3.json (auto-discovered if omitted)")
+    p_res.add_argument("--audio-only", action="store_true", help="Resolve sounds without calling visual providers")
+    p_res.add_argument("--commercial", action="store_true", help="Require commercial clearance from profile")
     p_res.add_argument("--resolve-audio", action="store_true", help="Also resolve plan['audio_cues'] when --plan is given")
     p_res.add_argument("--audio-kind", choices=("music", "sfx", "ambience"), default="music")
     p_res.add_argument("--audio-brief", default=None, help="Plain-language need, e.g. '国风 史诗 60秒' (profile library only)")
@@ -243,8 +354,21 @@ def main(argv: list[str] | None = None) -> int:
     p_bld.add_argument("--target-lufs", type=float, default=-16.0)
     p_bld.add_argument("--audio-mode", choices=("source", "silent", "external"), default="silent")
     p_bld.add_argument("--audio-file", default=None)
+    p_bld.add_argument("--profile-dir")
+    p_bld.add_argument("--stems-dir", type=Path)
+
+    p_mix = sub.add_parser("mix", help="Apply resolved audio to a rendered video without re-encoding its picture")
+    for name in ("video","plan","out-mp4"):
+        p_mix.add_argument("--"+name, type=Path, required=True)
+    for name in ("narration","speech-intervals","stems-dir","parent-receipt"):
+        p_mix.add_argument("--"+name, type=Path)
+    p_mix.add_argument("--profile-dir")
+    p_mix.add_argument("--delivery-profile", choices=tuple(k for k in delivery.PROFILES if k!="splash"), default="drama")
+    p_mix.add_argument("--source-audio", choices=("preserve","replace","reject"), default="preserve")
+    p_mix.add_argument("--target-lufs", type=float, default=-16.0)
 
     p_ver = sub.add_parser("verify", help="Run cross-bound EDL + grammar + ledger + optional unit & MP4 verification")
+    p_ver.add_argument("--profile-dir")
     p_ver.add_argument("--edl", type=Path, default=None)
     p_ver.add_argument("--grammar", action="store_true")
     p_ver.add_argument("--ledger", type=Path, default=None)
@@ -262,10 +386,19 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(_load_setup_capabilities(args.profile_dir), ensure_ascii=False, indent=2))
         return 0
 
+    if args.cmd == "mix":
+        return _mix_existing(args)
+
     if args.cmd == "plan":
         caps = _load_setup_capabilities(args.profile_dir)
         data = _unwrap_plan(json.loads(args.plan_json.read_text(encoding="utf-8")))
         res = triage.triage_and_cluster_plan(data, capabilities=caps)
+        if data.get("audio_cues"):
+            active = [c for c in data["audio_cues"] if not ae.skipped(c)]
+            if any(c.get("locked") and not c.get("asset_id") for c in active):
+                raise ValueError("locked sound needs an asset_id")
+            res["audio"] = {"active":len(active), "pending":_unresolved_audio(active),
+                            "library_first":bool((caps.get("audio_library") or {}).get("library_first"))}
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -273,19 +406,34 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "resolve":
+        if args.audio_catalog and _discover_library_tool(args.profile_dir):
+            current = _discover_audio_catalog(None, args.profile_dir)
+            if current and args.audio_catalog.resolve() == current:
+                # The live library owns its own export, including any newer revocations.
+                args.audio_catalog = None
         # Case 1: Plan-level fulfillment (visual sourcing + optional batch audio resolution)
         if args.plan:
             if not args.work_dir:
                 raise SystemExit("--work-dir is required when resolving --plan")
-            caps = _load_setup_capabilities(args.profile_dir)
             data = _unwrap_plan(json.loads(args.plan.read_text(encoding="utf-8")))
             verdicts = json.loads(args.verdicts.read_text(encoding="utf-8")) if args.verdicts else None
-            fres = sf.fulfill_plan(data, args.work_dir, capabilities=caps, dry_run=args.dry_run, verdicts=verdicts)
+            if args.commercial:
+                data["commercial"] = True
+            if args.audio_only:
+                args.work_dir.mkdir(exist_ok=True, parents=True)
+                fres = dict(plan=data, fulfilled_plan_path=str(args.work_dir / "audio_plan.json"))
+            else:
+                caps = _load_setup_capabilities(args.profile_dir)
+                fres = sf.fulfill_plan(data, args.work_dir, capabilities=caps, dry_run=args.dry_run, verdicts=verdicts)
             audio_summary = None
-            if (args.resolve_audio or args.audio_catalog or data.get("audio_cues")) and not args.dry_run:
+            if (args.audio_only or args.resolve_audio or args.audio_catalog or data.get("audio_cues")) and not args.dry_run:
                 tool = None if args.audio_catalog else _discover_library_tool(args.profile_dir)
                 cat_path = None if tool else _discover_audio_catalog(args.audio_catalog, args.profile_dir)
-                if (tool or cat_path) and fres["plan"].get("audio_cues"):
+                if not tool and data.get("commercial") and data.get("audio_cues"):
+                    raise SystemExit("commercial filtering requires the profile library")
+                if args.audio_only and not tool and not cat_path:
+                    raise SystemExit("audio library unavailable")
+                if (tool or cat_path) and (args.audio_only or fres["plan"].get("audio_cues")):
                     audio_summary = _resolve_plan_audio_cues(fres["plan"], cat_path, tool)
                     Path(fres["fulfilled_plan_path"]).write_text(
                         json.dumps(fres["plan"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -298,9 +446,11 @@ def main(argv: list[str] | None = None) -> int:
 
         # Case 2: Single-shot local-first audio lookup (auto-discovers catalog_v3.json!)
         tool = None if args.audio_catalog else _discover_library_tool(args.profile_dir)
+        if args.commercial and not tool:
+            raise SystemExit("commercial filtering requires the profile library")
         if tool:
             ares = _ask_library(tool, [{
-                "id": "lookup", "kind": args.audio_kind, "brief": args.audio_brief, "class_id": args.audio_class, "mood": args.audio_mood,
+                "id": "lookup", "commercial": args.commercial, "kind": args.audio_kind, "brief": args.audio_brief, "class_id": args.audio_class, "mood": args.audio_mood,
                 "energy": args.audio_energy, "texture": args.audio_texture, "action": args.audio_action, "scene": args.audio_scene,
                 "under_dialogue": args.under_dialogue, "event_window_ms": args.event_window_ms, "lookup_only": True,
             }], args.project)[0]
@@ -331,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "build":
         data = _unwrap_plan(json.loads(args.plan_json.read_text(encoding="utf-8")))
-        if args.assemble and args.narration and (lost := _unresolved_audio(data.get("audio_cues") or [])):
+        if (lost := _unresolved_audio(data.get("audio_cues") or [])):
             print(json.dumps({"ok": False, "stage": "audio", "error": "refusing to render while audio cues would be dropped silently",
                               "cues": lost, "fix": "resolve them, pin asset_id, or set skip=true for deliberate silence"}, ensure_ascii=False, indent=2))
             return 1
@@ -363,6 +513,19 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(json.dumps({"ok": False, "stage": "compile_edl", "error": str(exc)}, ensure_ascii=False, indent=2))
             return 1
+        if args.assemble or data.get("audio_cues"):
+            try:
+                tracks = ae.events(data.get("audio_cues") or [], float(edl["metadata"]["total_duration"]))
+                _live_library(data, args.profile_dir)
+            except (OSError, KeyError, ValueError, TypeError) as exc:
+                print(json.dumps(dict(ok=False,stage="audio",error=str(exc)),ensure_ascii=False))
+                return 1
+            if args.assemble and data.get("locked_stems") and (not args.stems_dir or not (args.narration or tracks)):
+                raise ValueError("locked stems require a mix and --stems-dir")
+        if data.get("commercial"):
+            edl["metadata"]["audio_commercial"] = True
+        if data.get("locked_stems"):
+            edl["metadata"]["locked_stems"] = data["locked_stems"]
         gram = compile_edl.check_media_grammar(edl)
         if not gram["ok"]:
             print(json.dumps({"ok": False, "stage": "grammar", "details": gram}, ensure_ascii=False, indent=2))
@@ -387,14 +550,14 @@ def main(argv: list[str] | None = None) -> int:
 
         # Optional real physical assembly + sparse overlay + multi-track BGM/SFX mix!
         if args.assemble:
-            if args.delivery_profile == "splash" and (args.audio_mode != "silent" or args.narration):
+            if args.delivery_profile == "splash" and (args.audio_mode != "silent" or args.narration or tracks):
                 raise ValueError("Splash requires silent intent")
             if args.narration and not args.narration.is_file():
                 raise ValueError("Missing narration")
             out_mp4 = (args.out_mp4 or (work_root / "final_assembled.mp4")).resolve()
-            rough_mp4 = work_root / "_rough_assembled.mp4"
-            if rough_mp4.exists():
-                rough_mp4.unlink()
+            rough_mp4 = work_root / (out_mp4.stem + ".rough.mp4")
+            if rough_mp4.exists() or out_mp4.exists() or out_mp4.with_suffix(".mix.json").exists() or out_mp4 == rough_mp4:
+                raise ValueError("choose a fresh output for the new mix")
             apply_ovl = bool((args.apply_overlays or edl["overlay_tracks"]) and edl["overlay_tracks"])
             with contextlib.redirect_stdout(sys.stderr):
                 assemble_edl.assemble(
@@ -407,60 +570,19 @@ def main(argv: list[str] | None = None) -> int:
                 )
             cur_video = rough_mp4
 
-            if args.narration and args.narration.is_file():
-                # Pull resolved BGM + timed SFX cues from edl['audio_buses']
-                bgm_cue = next((c for c in (edl.get("audio_buses") or []) if c.get("kind", "music") == "music" and c.get("resolved")), None)
-                sfx_list = []
-                for c in edl.get("audio_buses") or []:
-                    if c.get("kind") in ("sfx", "ambience") and c.get("resolved") and c.get("at_s") is not None:
-                        sel = c["resolved"]
-                        if sel.get("file_path") and Path(sel["file_path"]).is_file():
-                            sfx_list.append({
-                                "file": sel["file_path"],
-                                "at_s": float(c["at_s"]),
-                                "gain_db": float(c.get("gain_db", -6.0)),
-                                "trim_onset_ms": int(((sel.get("transient_ms") or {}).get("onset_ms")) or 0),
-                            })
-                if bgm_cue is None:
-                    # No music is a valid choice; narration and SFX must still reach the film
-                    stitched_bgm, sel_bgm = work_root / "_no_music.wav", {}
-                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t",
-                                    f"{float(edl['metadata']['total_duration']) + 0.5:.3f}", str(stitched_bgm)], check=True)
-                else:
-                    sel_bgm = bgm_cue["resolved"]
-                    stitched_bgm = work_root / "_stitched_bgm.wav"
-                    with contextlib.redirect_stdout(sys.stderr):
-                        bgm_stitcher.stitch_bgm(
-                            Path(sel_bgm["file_path"]), stitched_bgm,
-                            target_duration_s=float(edl["metadata"]["total_duration"]) + 0.5,
-                            loop_window_ms=sel_bgm.get("loop_window_ms"),
-                        )
-                intervals = json.loads(args.speech_intervals.read_text(encoding="utf-8")) if args.speech_intervals else [[0.0, min(float(edl["metadata"]["total_duration"]), float(mpa.probe(args.narration.resolve())["format"]["duration"]))]]
-                for p_clean in (out_mp4, out_mp4.with_suffix(".mix.json")):
-                    if p_clean.exists():
-                        p_clean.unlink()
-                with contextlib.redirect_stdout(sys.stderr):
-                    mix_res = mpa.mix(
-                        cur_video, args.narration.resolve(), stitched_bgm, out_mp4,
-                        intervals,
-                        source_audio="reject",
-                        vocal_eq_nudge=(sel_bgm.get("dialogue_fit") == "duck_required"),
-                        normalize_lufs=args.target_lufs,
-                        sfx_cues=sfx_list, profile=args.delivery_profile,
-                    )
-                result["output_mp4"] = str(out_mp4)
-                result["mix_duration_s"] = mix_res["duration"]
-                result["sfx_mixed"] = len(sfx_list)
-                result["music_mixed"] = bool(sel_bgm)
+            if args.narration or tracks:
+                result.update(_mix_events(args, data, tracks, cur_video, out_mp4, float(edl["metadata"]["total_duration"]),
+                                          "reject" if args.audio_mode == "silent" else "preserve"))
             else:
-                if out_mp4.exists():
-                    out_mp4.unlink()
                 cur_video.replace(out_mp4)
                 result["output_mp4"] = str(out_mp4)
             meta = edl["metadata"]
             result["delivery"] = delivery.require_delivery(
-                out_mp4, args.delivery_profile, silent=args.audio_mode == "silent" and not args.narration,
+                out_mp4, args.delivery_profile, silent=args.audio_mode == "silent" and not args.narration and not tracks,
                 expected_size=(int(meta["width"]), int(meta["height"])), expected_fps=float(meta["fps"]))
+            if tracks:
+                ae.check_mix(out_mp4, tracks)
+                _live_library(data, args.profile_dir, out_mp4)
 
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
@@ -503,6 +625,8 @@ def main(argv: list[str] | None = None) -> int:
             v_errors: list[str] = []
             if not args.video.is_file():
                 v_errors.append(f"output video not found: {args.video}")
+                report["checks"]["video"] = dict(ok=False, errors=v_errors)
+                report["ok"] = False
             else:
                 vinfo = conform.probe_video(args.video)
                 if edl_data:
@@ -512,8 +636,40 @@ def main(argv: list[str] | None = None) -> int:
                     if meta.get("fps") and abs(vinfo["fps"] - float(meta["fps"])) > 0.25:
                         v_errors.append(f"video fps {vinfo['fps']} != EDL {meta['fps']}")
                 plan_data = _unwrap_plan(json.loads(args.plan.read_text(encoding="utf-8"))) if args.plan else None
+                meta = (edl_data or {}).get("metadata") or {}
+                audio_plan = plan_data or dict(project=meta.get("project"), commercial=meta.get("audio_commercial"), locked_stems=meta.get("locked_stems"),
+                                               audio_cues=(edl_data or {}).get("audio_buses") or [])
+                cues = audio_plan.get("audio_cues") or []
+                if plan_data and edl_data and cues != (edl_data.get("audio_buses") or []):
+                    v_errors.append("plan and EDL audio differ")
+                try:
+                    if _unresolved_audio(cues):
+                        raise ValueError("unresolved cues")
+                    tracks = ae.events(cues, float(meta.get("total_duration") or vinfo.get("duration_s") or vinfo.get("duration") or 0))
+                    if ld and tracks:
+                        by_id = {e["asset_id"]:e for e in ld.get("entries",[]) if e.get("media_kind")=="audio"}
+                        for c in cues:
+                            if ae.skipped(c):
+                                continue
+                            sel = c["resolved"]
+                            entry = by_id["audio-"+str(c.get("id",sel["asset_id"]))]
+                            if (entry.get("file_sha256") != sel["sha256"] or
+                                    (entry.get("credit") or "") != (sel.get("credit") or "")):
+                                raise ValueError("audio ledger differs from selection")
+                    if tracks or audio_plan.get("locked_stems"):
+                        if not vinfo["has_audio"]:
+                            raise ValueError("no audio track")
+                        receipt = ae.check_mix(args.video, tracks)
+                        for role, h in (audio_plan.get("locked_stems") or {}).items():
+                            if receipt["stems"][role]["sha256"] != h:
+                                raise ValueError("locked stem changed")
+                        _live_library(audio_plan, args.profile_dir)
+                except (OSError, KeyError, TypeError, ValueError) as exc:
+                    v_errors.append("audio: " + str(exc))
                 if plan_data:
-                    expects_audio = any(str(s.get("sound_mode") or "supplement") != "quiet" for s in (plan_data.get("shots") or []))
+                    modes = {s.get("sound_mode") or "supplement" for s in (plan_data.get("shots") or [])}
+                    expects_audio = ("source" in modes or ("supplement" in modes and
+                                     (not cues or any(not ae.skipped(c) for c in cues))))
                     if expects_audio and not vinfo["has_audio"]:
                         v_errors.append("plan expects audio (sound_mode != quiet) but output video has NO audio stream")
                 report["checks"]["video"] = {"ok": len(v_errors) == 0, "probe": vinfo, "errors": v_errors}

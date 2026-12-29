@@ -1,5 +1,7 @@
 # 路线 A · AI 生成视频流水线与提示词契约
 
+先保留干净原声。需要补拟音或连续配乐时，按[共用声音清单](audio-and-media.md)选音，给已有画面用 `svideo.py mix`，避免把原生动作声叠加两次。
+
 > 适用场景：逐镜 AI 短片、漫剧、绘本/历史动画、参考片复刻与换品换人。各后端选模与硬边界见 [ai-adapters.md](ai-adapters.md)；多渠道并行与多窗隔离见 [production-ops.md](production-ops.md)；生成期转场设计与穿插编排见 [transitions.md](transitions.md)；复刻换品见 [remake-swap.md](remake-swap.md)。
 
 ## 一、核心心智模型：首帧锁静态，视频写「画面 + 声音」正向双层简报

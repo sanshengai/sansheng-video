@@ -72,7 +72,8 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
         music_gain=.15, duck_gain=.03, narration_gain=1., normalize_lufs=None,
         pre_normalize_music_lufs=None,
         parent_receipt=None, attack=.1, release=.25, narration_offset=0.,
-        vocal_eq_nudge=False, sfx_cues=None, profile="drama"):
+        vocal_eq_nudge=False, sfx_cues=None, profile="drama", stems_dir=None, library_tracks=None,
+        locked_stems=None):
     """Mix music at t=0, narration at its explicit offset; never truncate.
 
     source_audio: reject (default), preserve (add original lane), or replace
@@ -122,7 +123,7 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
     if narration_offset + voice_duration > duration + .05 or float(infos[2]['format']['duration']) < duration - .001:
         raise ValueError('narration exceeds video or music does not cover video; no implicit truncation/loop')
     intervals, previous = [], 0.
-    if not isinstance(speech_intervals, list) or not speech_intervals:
+    if not isinstance(speech_intervals, list) or (not speech_intervals and narration_gain > 0):
         raise ValueError('nonempty explicit speech intervals required')
     for pair in speech_intervals:
         if not isinstance(pair, (list, tuple)) or len(pair) != 2:
@@ -173,12 +174,17 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
     eq_chain = ",equalizer=f=1800:t=q:w=1.1:g=-3.5" if vocal_eq_nudge else ""
     filters = [f"[1:a:0]adelay={narration_offset*1000}:all=1,volume={narration_gain},apad=whole_dur={duration},atrim=duration={duration}[voice]",
                f"[2:a:0]aeval='{expressions}'{eq_chain},atrim=duration={duration}[bed]"]
-    lanes = '[voice][bed]'
-    count = 2
+    buses = {"narration": ["voice"], "music": ["bed"]}
+    stems = {}
+    if stems_dir:
+        stems_dir = Path(stems_dir).resolve()
+        if stems_dir.exists():
+            raise ValueError("use a fresh directory for stems")
+    elif locked_stems:
+        raise ValueError("checking locked stems requires stems_dir")
     if source_tracks and source_audio == 'preserve':
         filters.append(f'[0:a:0]apad=whole_dur={duration},atrim=duration={duration}[original]')
-        lanes += '[original]'
-        count += 1
+        buses["original"] = ["original"]
     sfx_inputs: list[str] = []
     valid_sfx: list[dict] = []
     for s_idx, sc in enumerate(sfx_cues or []):
@@ -187,7 +193,23 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
             raise ValueError(f'sfx file missing: {sp}')
         at_s = finite(sc.get('at_s', 0.0), 'sfx at_s')
         if at_s < 0 or at_s >= duration:
-            continue
+            raise ValueError("sfx outside video")
+        role = sc.get("role", "design")
+        if role not in ("design", "foley", "ambience"):
+            raise ValueError("invalid effect role")
+        duck = finite(sc.get("duck_db", 0), "sfx duck_db")
+        if not 0 <= duck <= 36:
+            raise ValueError("sfx duck_db outside 0..36")
+        # Apply the minimum envelope on the video clock after delay.
+        attenuation = ""
+        if duck and intervals:
+            low = 10 ** (-duck/20)
+            env = "1"
+            for start,end in intervals:
+                ramp = (f"min(clip((t-{start}+{attack})/{attack},0,1),"
+                        f"clip(({end}+{release}-t)/{release},0,1))")
+                env = f"min({env},1-{1-low}*{ramp})"
+            attenuation = f",aeval='val(0)*{env}|val(1)*{env}'"
         gain_db = finite(sc.get('gain_db', -6.0), 'sfx gain_db')
         trim_ms = max(0.0, finite(sc.get('trim_onset_ms', 0.0), 'sfx trim_onset_ms'))
         in_idx = 3 + len(valid_sfx)
@@ -198,12 +220,25 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
         trim_clause = f'atrim=start={trim_ms/1000.0:.4f},asetpts=PTS-STARTPTS,' if trim_ms > 0 else ''
         filters.append(
             f'[{in_idx}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,{trim_clause}'
-            f'volume={gain_db:.2f}dB,adelay={delay_ms}:all=1,apad=whole_dur={duration},atrim=duration={duration}[{lbl}]'
+            f'volume={gain_db:.2f}dB,adelay={delay_ms}:all=1,apad=whole_dur={duration},atrim=duration={duration}{attenuation}[{lbl}]'
         )
-        lanes += f'[{lbl}]'
-        count += 1
-        valid_sfx.append({'file': str(sp), 'at_s': at_s, 'gain_db': gain_db, 'trim_onset_ms': trim_ms})
-    filters.append(f'{lanes}amix=inputs={count}:duration=longest:normalize=0[mix]')
+        buses.setdefault(role, []).append(lbl)
+        valid_sfx.append(dict(file=str(sp), at_s=at_s, gain_db=gain_db, trim_onset_ms=trim_ms,
+                              role=role, duck_db=duck))
+    if locked_stems and not set(locked_stems).issubset(buses):
+        raise ValueError("missing locked stem")
+    lanes = ""
+    for role, labels in buses.items():
+        group = "".join(f"[{label}]" for label in labels)
+        chain = "anull" if len(labels)==1 else f"amix=inputs={len(labels)}:normalize=0"
+        split = f",asplit=2[stem_{role}]" if stems_dir else ""
+        filters.append(f"{group}{chain}{split}[bus_{role}]")
+        lanes += f"[bus_{role}]"
+    filters.append(f'{lanes}amix=inputs={len(buses)}:duration=longest:normalize=0[mix]')
+    for track in library_tracks or []:
+        if digest(track["file"]) != track["sha256"]:
+            raise ValueError("audio source changed")
+        inputs[track["file"]] = track["sha256"]
     commands = []
     narration_lufs = measure_lufs(narration) if narration_gain > 0 else None
     music_input_lufs = measure_lufs(music)
@@ -243,6 +278,10 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
                    *sfx_inputs,
                    '-filter_complex', ';'.join(filters), '-map', '0:v:0', '-map', '[mix]', '-c:v', 'copy',
                    *codec, '-t', str(duration), *mux, str(candidate)]
+        if stems_dir:
+            for role in buses:
+                command.extend(["-map", f"[stem_{role}]", "-ar", "48000", "-ac", "2",
+                                "-c:a", "pcm_f32le", str(Path(temp)/(role+".wav"))])
         run(command); commands.append(command)
         if normalize_lufs is not None:
             from normalize_loudness import normalize_loudness
@@ -263,6 +302,16 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
             raise ValueError('mix input changed')
         if parent_receipt:
             verify(parent_receipt)
+        if stems_dir:
+            for role in buses:
+                name = role + ".wav"
+                h = digest(Path(temp)/name)
+                if role in (locked_stems or {}) and h != locked_stems[role]:
+                    raise ValueError("locked stem changed: " + role)
+                stems[role] = dict(file=str(stems_dir/name), sha256=h)
+            stems_dir.mkdir(parents=True)
+            for role, stem in stems.items():
+                shutil.move(Path(temp)/(role+".wav"), stem["file"])
         shutil.move(candidate, output)
     estimated_rel_db = None
     bgm_warning = None
@@ -290,7 +339,7 @@ def mix(video, narration, music, output, speech_intervals, *, source_audio='reje
                'music_gain': music_gain, 'duck_gain': duck_gain, 'narration_gain': narration_gain,
                'attack': attack, 'release': release, 'duck_envelope': 'sample_linear_minimum',
                'event_music_ducks': event_ducks,
-               'sfx_cues': valid_sfx,
+               'sfx_cues': valid_sfx, 'stems': stems, 'library_tracks': library_tracks or [],
                'narration_offset': narration_offset,
                'normalize_lufs': normalize_lufs,
                'pre_normalize_music_lufs': pre_normalize_music_lufs,
@@ -331,6 +380,7 @@ def main():
                         help='Optional target LUFS to pre-normalize music before applying music_gain/duck_gain')
     parser.add_argument('--parent-receipt', type=Path)
     parser.add_argument('--vocal-eq-nudge', action='store_true', help='Carve gentle -3.5dB pocket at 1.8kHz on BGM under dialogue')
+    parser.add_argument('--stems-dir', type=Path)
     parser.add_argument('--sfx-cues', type=Path, default=None, help='Optional JSON array of timed SFX cues [{file, at_s, gain_db, trim_onset_ms}]')
     parser.add_argument('--_worker', action='store_true', help=argparse.SUPPRESS)
     args = vars(parser.parse_args())

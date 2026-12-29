@@ -328,6 +328,8 @@ def render_attribution_md(ledger: dict[str, Any]) -> str:
             lic = e.get("license_id") or "-"
             placement = e.get("attribution_placement") or "credits"
             lines.append(f"- `{e['asset_id']}` ({e['rights_tier']} / {placement}): {title} -- {creator} | {lic} | {src}")
+            if e.get("credit"):
+                lines.append("  " + str(e["credit"]))
     if credited == 0:
         lines.append("- 本片全部素材均为自有或免署名许可（R0/R1），无额外署名义务。")
     lines.append("")

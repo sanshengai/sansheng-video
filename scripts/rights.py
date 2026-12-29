@@ -213,6 +213,8 @@ def enforce_plan_rights(
 
     # Include resolved local audio cues — NEVER invent R0 / zero-hash / fake creator!
     for idx, cue in enumerate(plan.get("audio_cues") or []):
+        if cue.get("skip") or cue.get("sound_mode") in ("quiet", "source"):
+            continue
         sel = cue.get("resolved")
         if sel is None:
             continue
@@ -221,7 +223,14 @@ def enforce_plan_rights(
             continue
         asha = str(sel.get("sha256") or "").strip()
         if verify_disk_media and sel.get("file_path") and Path(sel["file_path"]).is_file():
-            asha = asha or _real_sha256(sel["file_path"])
+            actual = _real_sha256(sel["file_path"])
+            if asha and actual != asha:
+                blocked_shots.append({"audio_cue": idx, "code": "AUDIO_CHANGED", "reason": "audio hash mismatch"})
+                continue
+            asha = actual
+        if sel.get("unreviewed") or sel.get("rights_tier") == "R4":
+            blocked_shots.append({"audio_cue": idx, "code": "AUDIO_RESTRICTED", "reason": "unreviewed or restricted audio"})
+            continue
         if not asha or asha == sl.PLACEHOLDER_SHA256:
             blocked_shots.append({"audio_cue": cue.get("id") or idx, "code": "MISSING_AUDIO_SHA256", "reason": "audio cue missing real sha256"})
             continue
@@ -236,6 +245,7 @@ def enforce_plan_rights(
             "rights_tier": artier,
             "license_id": str(sel.get("license_id") or "").strip(),
             "source_page": str(sel.get("source_page") or "").strip(),
+            "credit": str(sel.get("credit") or "").strip(),
             "creator": str(sel.get("creator") or "").strip(),
             "title": str(sel.get("title") or sel.get("asset_id") or ""),
             "file_sha256": asha,

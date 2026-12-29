@@ -1,5 +1,7 @@
 # 路线 B · 代码动画、宣传片与 HyperFrames 执行契约
 
+用[共用声音清单](audio-and-media.md)的 `resolve --audio-only` 查库。原生时间线使用选定文件和哈希，按实际落点验证。已有画面需补声时用 `svideo.py mix --parent-receipt`，同一声音只走一次混音。
+
 > 适用场景：文章/课程转视频、产品宣传片、真实网页演示、数据与结构图解动画。非公式类段落级科普图解与单舞台原语加读 [explainer-motion.md](explainer-motion.md)；数理化公式与 ManimGX 混血双引擎加读 [stem-animation.md](stem-animation.md)；数字标准（帧率/响度/安全区/读速）见 [standards.md](standards.md)。
 
 ## 一、运行环境与单一时间源管线
