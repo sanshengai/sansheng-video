@@ -120,24 +120,43 @@ def _ask_library(tool: Path, cues: list[dict[str, Any]], project: str) -> list[d
 
 
 def _live_library(plan, profile_dir, output=None):
-    pairs = [(c,c["resolved"]) for c in plan.get("audio_cues", [])
-             if not ae.skipped(c) and (c.get("resolved") or {}).get("library_usage") == 1]
-    if not pairs:
+    """Resolve rights from the owning catalog. Inputs cannot opt out of commercial checks."""
+    active = [(c, c["resolved"]) for c in plan.get("audio_cues", []) if not ae.skipped(c)]
+    if not active:
         return
+    project = str(plan.get("project") or "").strip()
     tool = _discover_library_tool(profile_dir)
-    if not tool or not str(plan.get("project") or "").strip():
-        raise ValueError("library selection requires its original profile and project")
+    required = lambda c, sel: bool(plan.get("commercial") or c.get("commercial") or sel.get("library_usage"))
+    if any(required(c, sel) for c, sel in active) and (not tool or not project):
+        raise ValueError("library or commercial selection requires its original profile and project")
+    if output is not None:
+        active = [(c, s) for c, s in active if s.get("library_usage") == 1]
+    if not active:
+        return
     request = [dict(kind=c.get("kind","music"), asset_id=sel["asset_id"],
                     commercial=bool(plan.get("commercial") or c.get("commercial")),
+                    brief=c.get("brief"), scene=c.get("scene"), action=c.get("action"), material=c.get("material"),
                     lookup_only=output is None, used_in=str(output) if output else None,
-                    expected_sha256=sel["sha256"]) for c,sel in pairs]
-    answers = _ask_library(tool, request, plan["project"])
-    for (_,sel), answer in zip(pairs, answers):
+                    expected_sha256=sel["sha256"]) for c,sel in active]
+    if any(not str(q["asset_id"] or "").strip() for q in request):
+        raise ValueError("missing audio asset identifier")
+    answers = _ask_library(tool, request, project) if tool else [{} for _ in request]
+    for (c, sel), answer in zip(active, answers):
         now = answer.get("selected") or {}
+        if answer.get("status") != "matched":
+            if required(c,sel) or answer.get("known_asset"):
+                raise ValueError("library item changed or no longer available: " + sel["asset_id"])
+            sel.update(ae.file_origin(sel, project))
+            continue
         keys = ("asset_id","sha256","file_path","rights_tier","license_id","credit","creator",
                 "source_page","attribution_placement","attribution_required")
-        if answer.get("status") != "matched" or any(sel.get(k)!=now.get(k) for k in keys):
+        if any(sel.get(k)!=now.get(k) for k in keys) or not project:
             raise ValueError("library item changed or no longer available: " + sel["asset_id"])
+        if plan.get("commercial") or c.get("commercial"):
+            ae.require_clearance(now)
+        sel.update(library_usage=1, usage_project=project, origin_kind=now.get("origin_kind","library"),
+                   ai_generated=now.get("ai_generated"), library_added_at=now.get("library_added_at"),
+                   origin_evidence=now.get("origin_evidence", "live_catalog"))
 
 
 def _unresolved_audio(cues: list[Any]) -> list[str]:
@@ -280,10 +299,14 @@ def _mix_existing(args):
         raise ValueError(str(lost))
     video = conform.probe_video(args.video)
     duration = float(video["duration_s"])
+    if args.source_audio == "preserve" and args.video.with_suffix(".mix.json").exists():
+        raise ValueError("input has a mix receipt; use a clean picture or --source-audio replace")
+    if data.get("commercial") and video.get("has_audio") and args.source_audio == "preserve":
+        raise ValueError("commercial mix needs a clean base or --source-audio replace")
+    _live_library(data, args.profile_dir)
     tracks = ae.events(cues, duration)
     if not tracks and not args.narration:
         raise ValueError("nothing to mix; retain the original")
-    _live_library(data, args.profile_dir)
     out = args.out_mp4.resolve()
     if tracks:
         # Existing renders have their own picture ledger. Validate audio independently.
@@ -291,7 +314,7 @@ def _mix_existing(args):
                                                duration_frames=round(duration*1000)))
         check = rights.enforce_plan_rights(sound)
         if not check["ok"]:
-            raise ValueError("audio rights check failed: " + str(check.get("blocked_shots")))
+            raise ValueError("audio rights check failed: " + str(check.get("blocked_shots") or check.get("errors")))
     result = _mix_events(args, data, tracks, args.video, out, duration, args.source_audio)
     if tracks:
         folder = out.parent / (out.stem + ".inputs")
@@ -498,6 +521,13 @@ def main(argv: list[str] | None = None) -> int:
             # Persist conformed plan alongside EDL for traceability
             (work_root / "conformed_plan.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+        try:
+            if data.get("commercial") and (args.audio_file or args.audio_mode != "silent"):
+                raise ValueError("commercial build requires cleared audio cues and a silent picture base")
+            _live_library(data, args.profile_dir)
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            print(json.dumps(dict(ok=False,stage="audio",error=str(exc)),ensure_ascii=False))
+            return 1
         # Validate rights + compile EDL + verify grammar IN MEMORY BEFORE writing anything (atomic!)
         rres = rights.enforce_plan_rights(data, out_ledger_path=None, out_attribution_path=None)
         if not rres["ok"]:
@@ -516,7 +546,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.assemble or data.get("audio_cues"):
             try:
                 tracks = ae.events(data.get("audio_cues") or [], float(edl["metadata"]["total_duration"]))
-                _live_library(data, args.profile_dir)
             except (OSError, KeyError, ValueError, TypeError) as exc:
                 print(json.dumps(dict(ok=False,stage="audio",error=str(exc)),ensure_ascii=False))
                 return 1
@@ -640,11 +669,16 @@ def main(argv: list[str] | None = None) -> int:
                 audio_plan = plan_data or dict(project=meta.get("project"), commercial=meta.get("audio_commercial"), locked_stems=meta.get("locked_stems"),
                                                audio_cues=(edl_data or {}).get("audio_buses") or [])
                 cues = audio_plan.get("audio_cues") or []
-                if plan_data and edl_data and cues != (edl_data.get("audio_buses") or []):
-                    v_errors.append("plan and EDL audio differ")
                 try:
                     if _unresolved_audio(cues):
                         raise ValueError("unresolved cues")
+                    if (ld or {}).get("audio_commercial") and not cues:
+                        raise ValueError("commercial audio verification requires plan or EDL")
+                    if meta.get("audio_commercial") or (ld or {}).get("audio_commercial"):
+                        audio_plan["commercial"] = True
+                    _live_library(audio_plan, args.profile_dir)
+                    if plan_data and edl_data and cues != (edl_data.get("audio_buses") or []):
+                        raise ValueError("plan and EDL audio differ")
                     tracks = ae.events(cues, float(meta.get("total_duration") or vinfo.get("duration_s") or vinfo.get("duration") or 0))
                     if ld and tracks:
                         by_id = {e["asset_id"]:e for e in ld.get("entries",[]) if e.get("media_kind")=="audio"}
@@ -654,7 +688,10 @@ def main(argv: list[str] | None = None) -> int:
                             sel = c["resolved"]
                             entry = by_id["audio-"+str(c.get("id",sel["asset_id"]))]
                             if (entry.get("file_sha256") != sel["sha256"] or
-                                    (entry.get("credit") or "") != (sel.get("credit") or "")):
+                                    any(entry.get(k) != sel.get(k) for k in
+                                        ("origin_kind","ai_generated","origin_evidence","library_added_at","rights_tier")) or
+                                    any((entry.get(k) or "") != (sel.get(k) or "").strip()
+                                        for k in ("license_id","creator","source_page","credit"))):
                                 raise ValueError("audio ledger differs from selection")
                     if tracks or audio_plan.get("locked_stems"):
                         if not vinfo["has_audio"]:
@@ -663,7 +700,6 @@ def main(argv: list[str] | None = None) -> int:
                         for role, h in (audio_plan.get("locked_stems") or {}).items():
                             if receipt["stems"][role]["sha256"] != h:
                                 raise ValueError("locked stem changed")
-                        _live_library(audio_plan, args.profile_dir)
                 except (OSError, KeyError, TypeError, ValueError) as exc:
                     v_errors.append("audio: " + str(exc))
                 if plan_data:

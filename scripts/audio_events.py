@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 
 
@@ -15,6 +16,45 @@ def sha(path):
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
         return h.hexdigest()
+
+
+def require_clearance(live):
+    """A commercial proof must come from the configured library, not the plan."""
+    license_id = str(live.get("license_id") or "").strip().lower()
+    source = str(live.get("source_page") or "").strip()
+    if (live.get("commercial_checked") is not True or live.get("rights_tier") not in ("R0","R1","R2")
+            or not license_id or not source or not str(live.get("creator") or "").strip()
+            or re.search(r"所有者授权|限定授权|非商用|禁止商用|不可商用|待核|未核|仅供|仅限|by[- ]?(nc|nd|sa)|non.?commercial|unknown|unverified|pending",license_id)):
+        raise ValueError("commercial license not verified by catalog")
+    if license_id == "soundimage" and live.get("attribution_placement") != "on_screen":
+        raise ValueError("missing on-screen attribution")
+    if (license_id in ("cc by 4.0","by","soundimage") or live.get("credit")
+            or live.get("attribution_required") or live.get("attribution_placement") not in (None,"none")):
+        if not str(live.get("credit") or "").strip() or live.get("attribution_placement") not in ("credits","on_screen"):
+            raise ValueError("missing attribution proof")
+
+
+def file_origin(sel, project):
+    """A local, hash-bound receipt may describe provenance. It cannot grant commercial use."""
+    origin = dict(origin_kind="unknown", ai_generated=None, library_added_at=None, origin_evidence=None)
+    sidecar = Path(str(sel["file_path"]) + ".source.json")
+    if not sidecar.is_file():
+        return origin
+    proof = json.loads(sidecar.read_text(encoding="utf8"))
+    if (proof.get("output_sha256") != sel["sha256"] or not project
+            or proof.get("project") != project or proof.get("asset_id") != sel["asset_id"]):
+        return origin
+    if proof.get("origin_kind") == "generated" and proof.get("engine") and proof.get("generated_at"):
+        origin["origin_kind"] = "generated"
+    elif (proof.get("origin_kind") == "external" and proof.get("source_page")
+          and proof["source_page"] == sel.get("source_page") and proof.get("license") == sel.get("license_id")
+          and proof.get("creator") and proof["creator"] == sel.get("creator")):
+        origin["origin_kind"] = "external"
+    else:
+        return origin
+    origin.update(origin_evidence=sha(sidecar), ai_generated=proof.get("ai_generated")
+                  if type(proof.get("ai_generated")) is bool else None)
+    return origin
 
 
 def events(cues, duration):
@@ -44,6 +84,9 @@ def events(cues, duration):
             seen.add(round(t*1000))
             event = dict(asset_id=s["asset_id"], sha256=s["sha256"], file=s["file_path"],
                          kind=kind, role=role, at_s=t, locked=bool(c.get("locked")))
+            event.update(project=s.get("usage_project"), origin_kind=s.get("origin_kind","unknown"), ai_generated=s.get("ai_generated"),
+                         library_added_at=s.get("library_added_at"), origin_evidence=s.get("origin_evidence"),
+                         in_library=s.get("library_usage")==1)
             if kind != "music":
                 event.update(gain_db=float(c.get("gain_db", -6)),
                              trim_onset_ms=float((s.get("transient_ms") or {}).get("onset_ms") or 0),
@@ -56,7 +99,8 @@ def events(cues, duration):
 
 def check_mix(path, tracks):
     r = json.loads(path.with_suffix(".mix.json").read_text(encoding="utf-8"))
-    if r.get("output_sha256") != sha(path) or r.get("library_tracks") != tracks:
+    if r.get("output_sha256") != sha(path) or r.get("audio_tracks") != tracks or (
+            r.get("library_tracks") != [t for t in tracks if t["in_library"]]):
         raise ValueError("audio receipt differs from film or event plan")
     for event in tracks:
         if r.get("inputs",{}).get(event["file"]) != event["sha256"]:

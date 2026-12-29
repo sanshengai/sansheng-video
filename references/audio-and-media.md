@@ -53,10 +53,12 @@ python3 scripts/svideo.py verify --video mix.mp4 --plan picks/audio_plan.json
 python3 scripts/compare_audio.py mix.mp4 revision.mp4 --start 0.25 --duration 3 --out listen
 ```
 
-- `speech.json` 是旁白区间数组，如 `[[0,2.85]]`。没有旁白就省去两个人声参数。已有画面默认保留原声，已有渲染回执时给 `mix` 传 `--parent-receipt`。新片在制作单写同一份 `audio_cues`，用 `build --assemble --stems-dir stems`。保留源声须指定 `--audio-mode source`。每版用新输出名和分轨目录。多段配乐先编成一条连续音轨。
+- `speech.json` 是旁白区间数组，如 `[[0,2.85]]`。没有旁白就省去两个人声参数。已有画面默认保留原声，已有渲染回执时给 `mix` 传 `--parent-receipt`。新片在制作单写同一份 `audio_cues`，用 `build --assemble --stems-dir stems`。保留源声须指定 `--audio-mode source`。已有 `.mix.json` 的成片不能再默认叠加原声。优先使用干净底片，确认要舍弃全部旧声轨时给 `mix` 传 `--source-audio replace`，并重新提供需保留的旁白等分轨。每版用新输出名和分轨目录。多段配乐先编成一条连续音轨。
 - `kind: ambience` 也写 `at_s`。锁定素材填完整 `asset_id`、`locked: true`，可加母版 `sha256`。锁定混音则复制上版 `.mix.json` 中对应分轨的哈希到清单顶层，如 `locked_stems` 的 `narration` 字段。分轨为总线响度处理前的 48 kHz 浮点 WAV，静音占位轨不计作选用。局部对比保留动态，两段相差超过 0.3 LU 会报错。听感要另外复核。
-- 商用项目在清单顶层写 `commercial: true`，或解析时传 `--commercial`。需挂载库显式返回 `commercial_checked: true`。在 `selected` 返回 `library_usage: 1` 的库需支持按编号和 `expected_sha256` 复核，成功混音才接收 `used_in` 成片路径。只查找、试选和验证不登记。离线工具故障先恢复索引，不能据此改走外部来源。旧协议仍可解析普通清单。
+- 商用项目在清单顶层写 `commercial: true`，或解析时传 `--commercial`。商用混音和装配要用无声画面或替换旧音轨。每条配乐、音效和环境声都要经受信任的本机库按项目和用途实时复核，包括旧版、手填或通用目录中的选择。先将外来录音及授权依据交库审核。路径、哈希、作者、许可、来源和署名须与制作单一致。需挂载库显式返回 `commercial_checked: true`。在 `selected` 返回 `library_usage: 1` 的库需支持按编号和 `expected_sha256` 复核，成功混音才接收 `used_in` 成片路径。只查找、试选和验证不登记。离线工具故障先恢复索引，不能据此改走外部来源。旧协议仍可解析普通清单。
 - `mix` 将音频总账与署名清单写入相邻的 `<片名>.inputs/`，画面沿用原总账。`verify` 同时传计划和成片才能对照落点与分轨。成片需继续按对应路线检查交付格式、听感和实际片尾署名。
+- `.mix.json` 中的 `audio_tracks` 列出每个落点，`library_tracks` 只列经库复核的部分。`origin_kind` 区分既有库 `library`、当次生成 `generated`、外部 `external` 和未知 `unknown`。AI 标志与入库时间独立，未知留空。涉及 AI 披露时先把提示做进成片，再按实际填写 `ai_disclosure_embedded`。
+- 未入库音频可在原文件名后附加 `.source.json`，记录 `project`、`asset_id`、`output_sha256`、`origin_kind` 和已知的 `ai_generated`。生成记录还需 `engine` 和 `generated_at`。外部记录的 `creator`、`license` 和 `source_page` 应匹配制作单。此记录仅用于溯源。
 
 ## 二、声音来源与许可
 

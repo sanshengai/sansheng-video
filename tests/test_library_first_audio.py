@@ -152,15 +152,19 @@ def test_four_events_without_voice_and_derived_mix(tmp_path):
                             "--out-mp4",str(out),"--stems-dir",str(tmp_path/"stems")])
     verify = ["verify","--plan",str(p),"--edl",str(edl),"--video",str(out)]
     assert not svideo.main(verify)
+    assert not svideo.main([*verify,"--ledger",str(tmp_path/"source-ledger.json")])
     receipt = json.loads(out.with_suffix(".mix.json").read_text())
-    assert len(receipt["library_tracks"])==4
+    assert len(receipt["audio_tracks"])==4 and receipt["library_tracks"]==[]
+    assert {t["origin_kind"] for t in receipt["audio_tracks"]} == {"unknown"}
     assert all(level(out,t,.2)>-42 for t in c["at_s"])
     rerender = tmp_path/"other.mp4"
     plan["locked_stems"] = {"foley":receipt["stems"]["foley"]["sha256"]}
     p.write_text(json.dumps(plan))
-    assert not svideo.main(["mix","--video",str(out),"--plan",str(p),"--out-mp4",str(rerender),
+    with pytest.raises(ValueError, match="mix receipt"):
+        svideo.main(["mix","--video",str(out),"--plan",str(p),"--out-mp4",str(rerender)])
+    assert not svideo.main(["mix","--source-audio","replace","--video",str(out),"--plan",str(p),"--out-mp4",str(rerender),
                             "--stems-dir",str(tmp_path/"new_stems")])
-    assert json.loads(rerender.with_suffix(".mix.json").read_text())["source_audio"]=="preserve"
+    assert json.loads(rerender.with_suffix(".mix.json").read_text())["source_audio"]=="replace"
     comp = compare_audio.compare(n,out,0,2,tmp_path/"ab")
     assert abs(comp["clips"][0]["lufs"]-comp["clips"][1]["lufs"]) <= .3
     with pytest.raises(ValueError):
@@ -185,3 +189,54 @@ def test_never_substitute_for_a_locked_cue(tmp_path):
     for pin in ("","different"):
         with pytest.raises(ValueError,match="locked"):
             svideo._resolve_plan_audio_cues(dict(audio_cues=[dict(brief="known",locked=True,asset_id=pin)]),None,tool)
+
+
+def test_commercial_checks_every_source_against_live_record(tmp_path,monkeypatch):
+    path = tmp_path/"hit.wav"
+    path.write_bytes(b"sfx")
+    cue = pinned(path)
+    live = dict(cue["resolved"],license_id="CC BY 4.0",rights_tier="R2",creator="tester",
+                credit="Tester / click / CC BY 4.0",attribution_required=True,attribution_placement="credits",
+                source_page="https://example.com/click",commercial_checked=True)
+    plan = dict(project="show/03",commercial=True,audio_cues=[cue])
+    monkeypatch.setattr(svideo,"_discover_library_tool",lambda _:None)
+    with pytest.raises(ValueError):
+        svideo._live_library(plan,None)
+    monkeypatch.setattr(svideo,"_discover_library_tool",lambda _:path)
+    def lookup(tool,requests,project):
+        assert requests[0]["commercial"] and requests[0]["lookup_only"] and project=="show/03"
+        return [dict(status="matched",selected=live)]
+    monkeypatch.setattr(svideo,"_ask_library",lookup)
+    for k in ("asset_id","sha256","file_path","source_page","creator","credit","license_id","attribution_placement"):
+        cue["resolved"] = dict(live,**{k:"changed"})
+        with pytest.raises(ValueError):
+            svideo._live_library(plan,None)
+    for change in (dict(license_id="所有者授权"),dict(creator=""),dict(credit=""),dict(commercial_checked=False)):
+        with pytest.raises(ValueError):
+            svideo.ae.require_clearance(dict(live,**change))
+    cue["resolved"] = dict(live)
+    svideo._live_library(plan,None)
+    assert cue["resolved"]["usage_project"]=="show/03"
+    cue["resolved"].pop("library_usage")
+    monkeypatch.setattr(svideo,"_ask_library",lambda *args:[dict(status="gap",known_asset=True)])
+    with pytest.raises(ValueError):
+        svideo._live_library(plan,None)
+
+
+def test_local_origin_requires_bound_receipt(tmp_path):
+    sound = tmp_path/"sample.wav"
+    sound.write_bytes(b"sample")
+    sel = pinned(sound)["resolved"]
+    assert svideo.ae.file_origin(sel,"demo")["origin_kind"]=="unknown"
+    proof = dict(origin_kind="generated",project="demo",asset_id="tick",
+                 output_sha256=sel["sha256"],ai_generated=True,engine="test",generated_at="2026-01-01T00:00Z")
+    sidecar = tmp_path/"sample.wav.source.json"
+    sidecar.write_text(json.dumps(proof))
+    assert svideo.ae.file_origin(sel,"demo")["ai_generated"] is True
+    for wrong in (dict(output_sha256="bad"),dict(project="demo/01"),dict(asset_id="other"),dict(engine="")):
+        sidecar.write_text(json.dumps(dict(proof,**wrong)))
+        assert svideo.ae.file_origin(sel,"demo")["origin_kind"]=="unknown"
+    sel.update(source_page="https://example.com/work",creator="artist")
+    sidecar.write_text(json.dumps(dict(proof,origin_kind="external",creator="artist",
+                                       license="Self",source_page=sel["source_page"],ai_generated=False)))
+    assert svideo.ae.file_origin(sel,"demo")["origin_kind"]=="external"

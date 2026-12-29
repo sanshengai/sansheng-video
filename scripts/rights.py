@@ -241,7 +241,11 @@ def enforce_plan_rights(
         entries.append({
             "asset_id": f"audio-{cue.get('id', sel.get('asset_id'))}",
             "media_kind": "audio",
-            "source_kind": "local_audio",
+            "source_kind": "audio_" + str(sel.get("origin_kind") or "unknown"),
+            "origin_kind": sel.get("origin_kind","unknown"),
+            "library_added_at": sel.get("library_added_at"),
+            "origin_evidence": sel.get("origin_evidence"),
+            "source_asset_id": sel.get("asset_id"),
             "rights_tier": artier,
             "license_id": str(sel.get("license_id") or "").strip(),
             "source_page": str(sel.get("source_page") or "").strip(),
@@ -252,13 +256,16 @@ def enforce_plan_rights(
             "attribution_required": bool(sel.get("attribution_required", artier == "R2")),
             "attribution_placement": str(sel.get("attribution_placement") or ("credits" if artier == "R2" else "none")),
             "on_screen_verified": bool(sel.get("on_screen_verified", False)),
-            "ai_generated": False,
+            "ai_generated": sel.get("ai_generated"),
+            "ai_disclosure_embedded": bool(sel.get("ai_disclosure_embedded")) or bool(plan.get("ai_disclosure_embedded")),
         })
 
     if blocked_shots:
         return {"ok": False, "blocked_shots": blocked_shots, "errors": blocked_shots, "ledger": None}
 
     ledger = sl.build_ledger(plan["project"], entries, editorial_policy=policy)
+    if plan.get("commercial") and any(e.get("media_kind") == "audio" for e in entries):
+        ledger["audio_commercial"] = True
     val = sl.validate_ledger(ledger, total_duration_s=total_s, platform_region=region, allow_share_alike=allow_sa)
 
     if out_ledger_path is not None and val["ok"]:
