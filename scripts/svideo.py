@@ -135,7 +135,7 @@ def _live_library(plan, profile_dir, output=None):
         return
     request = [dict(kind=c.get("kind","music"), asset_id=sel["asset_id"],
                     commercial=bool(plan.get("commercial") or c.get("commercial")),
-                    brief=c.get("brief"), scene=c.get("scene"), action=c.get("action"), material=c.get("material"),
+                    under_dialogue=c.get("under_dialogue", False), brief=c.get("brief"), scene=c.get("scene"), action=c.get("action"), material=c.get("material"),
                     lookup_only=output is None, used_in=str(output) if output else None,
                     expected_sha256=sel["sha256"]) for c,sel in active]
     if any(not str(q["asset_id"] or "").strip() for q in request):
@@ -185,6 +185,12 @@ def _unwrap_plan(raw: dict[str, Any]) -> dict[str, Any]:
     return raw
 
 
+def _needs_commercial_library(plan):
+    cues = plan.get("audio_cues") or []
+    return bool(cues and (plan.get("commercial") or any(
+        isinstance(c, dict) and c.get("commercial") for c in cues)))
+
+
 def _resolve_plan_audio_cues(plan: dict[str, Any], catalog_path: Path | None, tool: Path | None = None) -> dict[str, Any]:
     """Batch-resolve every unresolved cue in `plan['audio_cues']` and write results back in place."""
     if tool is not None:
@@ -206,6 +212,8 @@ def _resolve_plan_audio_cues(plan: dict[str, Any], catalog_path: Path | None, to
                 cue["gap_receipt"] = ans.get("gap_receipt")
                 missing.append({"id": cue.get("id") or f"cue-{i + 1}", **(ans.get("gap_receipt") or {})})
         return {"catalog": "profile-library", "matched": len(todo) - len(missing), "gaps": missing}
+    if _needs_commercial_library(plan):
+        raise ValueError("commercial filtering requires the profile library")
     assert catalog_path is not None
     cat = ar.load_catalog(catalog_path)
     recent: dict[str, list[str]] = {"music": [], "sfx": [], "ambience": []}
@@ -452,7 +460,7 @@ def main(argv: list[str] | None = None) -> int:
             if (args.audio_only or args.resolve_audio or args.audio_catalog or data.get("audio_cues")) and not args.dry_run:
                 tool = None if args.audio_catalog else _discover_library_tool(args.profile_dir)
                 cat_path = None if tool else _discover_audio_catalog(args.audio_catalog, args.profile_dir)
-                if not tool and data.get("commercial") and data.get("audio_cues"):
+                if not tool and _needs_commercial_library(data):
                     raise SystemExit("commercial filtering requires the profile library")
                 if args.audio_only and not tool and not cat_path:
                     raise SystemExit("audio library unavailable")
@@ -686,8 +694,8 @@ def main(argv: list[str] | None = None) -> int:
                             if ae.skipped(c):
                                 continue
                             sel = c["resolved"]
-                            entry = by_id["audio-"+str(c.get("id",sel["asset_id"]))]
-                            if (entry.get("file_sha256") != sel["sha256"] or
+                            entry = by_id[rights.audio_entry_id(c, sel)]
+                            if (entry.get("source_asset_id") != sel["asset_id"] or entry.get("file_sha256") != sel["sha256"] or
                                     any(entry.get(k) != sel.get(k) for k in
                                         ("origin_kind","ai_generated","origin_evidence","library_added_at","rights_tier")) or
                                     any((entry.get(k) or "") != (sel.get(k) or "").strip()

@@ -59,6 +59,8 @@ def file_origin(sel, project):
 
 def events(cues, duration):
     tracks = []
+    placements = set()
+    sources = {}
     for c in cues:
         if skipped(c):
             continue
@@ -77,11 +79,12 @@ def events(cues, duration):
         times = at if isinstance(at, list) else [at]
         if not times or (kind == "music" and times != [0]):
             raise ValueError("empty event list or unsupported music offset")
-        seen = set()
+        if sources.setdefault(s["asset_id"], s["sha256"]) != s["sha256"]:
+            raise ValueError("audio asset ID points to different recordings")
         for t in times:
-            if type(t) not in (float,int) or not 0 <= t < duration or round(t*1000) in seen:
+            if type(t) not in (float,int) or not 0 <= t < duration or (s["sha256"], round(t*1000)) in placements:
                 raise ValueError("invalid, duplicate or out-of-range audio time")
-            seen.add(round(t*1000))
+            placements.add((s["sha256"], round(t*1000)))
             event = dict(asset_id=s["asset_id"], sha256=s["sha256"], file=s["file_path"],
                          kind=kind, role=role, at_s=t, locked=bool(c.get("locked")))
             event.update(project=s.get("usage_project"), origin_kind=s.get("origin_kind","unknown"), ai_generated=s.get("ai_generated"),

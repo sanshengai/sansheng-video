@@ -88,6 +88,10 @@ def _resolve_true_source_kind(mod: str, rtier: str, provider: str) -> str:
     return "local_media"
 
 
+def audio_entry_id(cue, selection):
+    return "audio-" + str(cue.get("id") or selection.get("asset_id"))
+
+
 def enforce_plan_rights(
     plan: dict[str, Any],
     *,
@@ -212,6 +216,7 @@ def enforce_plan_rights(
         })
 
     # Include resolved local audio cues — NEVER invent R0 / zero-hash / fake creator!
+    anonymous = {}
     for idx, cue in enumerate(plan.get("audio_cues") or []):
         if cue.get("skip") or cue.get("sound_mode") in ("quiet", "source"):
             continue
@@ -238,8 +243,8 @@ def enforce_plan_rights(
         if not artier:
             blocked_shots.append({"audio_cue": cue.get("id") or idx, "code": "MISSING_AUDIO_RIGHTS_TIER", "reason": "audio cue missing rights_tier"})
             continue
-        entries.append({
-            "asset_id": f"audio-{cue.get('id', sel.get('asset_id'))}",
+        entry = {
+            "asset_id": audio_entry_id(cue, sel),
             "media_kind": "audio",
             "source_kind": "audio_" + str(sel.get("origin_kind") or "unknown"),
             "origin_kind": sel.get("origin_kind","unknown"),
@@ -257,8 +262,15 @@ def enforce_plan_rights(
             "attribution_placement": str(sel.get("attribution_placement") or ("credits" if artier == "R2" else "none")),
             "on_screen_verified": bool(sel.get("on_screen_verified", False)),
             "ai_generated": sel.get("ai_generated"),
-            "ai_disclosure_embedded": bool(sel.get("ai_disclosure_embedded")) or bool(plan.get("ai_disclosure_embedded")),
-        })
+            "ai_disclosure_embedded": sel.get("ai_disclosure_embedded") is True or plan.get("ai_disclosure_embedded") is True,
+        }
+        # The ledger describes sources. Repeated placements stay separate in the mix.
+        if not cue.get("id") and sel.get("asset_id"):
+            key = entry["asset_id"]
+            if key in anonymous and anonymous[key] == entry:
+                continue
+            anonymous[key] = entry
+        entries.append(entry)
 
     if blocked_shots:
         return {"ok": False, "blocked_shots": blocked_shots, "errors": blocked_shots, "ledger": None}

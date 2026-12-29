@@ -217,7 +217,10 @@ def validate_ledger(
                 errors.append({
                     "asset_id": aid,
                     "code": "missing_ai_disclosure",
-                    "message": "AI-generated asset missing ai_disclosure_embedded=true",
+                    "message": ("请先在画面或片尾清楚标注 AI 生成声音，核实成片后再在计划顶层设置 "
+                                "ai_disclosure_embedded: true，并重跑混音或构建。"
+                                if entry.get("media_kind") == "audio" else
+                                "AI-generated asset missing ai_disclosure_embedded=true"),
                 })
 
     if total_duration_s and total_duration_s > 0 and r3_by_source:

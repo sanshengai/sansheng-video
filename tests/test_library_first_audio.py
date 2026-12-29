@@ -240,3 +240,46 @@ def test_local_origin_requires_bound_receipt(tmp_path):
     sidecar.write_text(json.dumps(dict(proof,origin_kind="external",creator="artist",
                                        license="Self",source_page=sel["source_page"],ai_generated=False)))
     assert svideo.ae.file_origin(sel,"demo")["origin_kind"]=="external"
+
+
+def test_static_catalog_cannot_clear_commercial_cue(tmp_path):
+    plan = {"audio_cues": [{"kind": "sfx"}, {"commercial": True}]}
+    assert svideo._needs_commercial_library(plan)
+    assert not svideo._needs_commercial_library({"audio_cues": []})
+    with pytest.raises(ValueError, match="commercial"):
+        svideo._resolve_plan_audio_cues(plan, tmp_path/"untrusted.json")
+
+
+def test_repeat_anonymous_cue_one_source_and_two_placements(tmp_path):
+    plan, n, s = small_film(tmp_path)
+    c = pinned(s)
+    c.pop("id")
+    plan["audio_cues"] = [dict(c, at_s=0.5), dict(c, at_s=1.8)]
+    path = tmp_path / "in.json"
+    out = tmp_path / "out.mp4"
+    path.write_text(json.dumps(plan))
+    assert not svideo.main(["build", str(path), "--assemble", "--out-edl", str(tmp_path/"edl.json"),
+                            "--out-mp4", str(out)])
+    ledger = tmp_path/"source-ledger.json"
+    audio = [e for e in json.loads(ledger.read_text())["entries"] if e.get("media_kind")=="audio"]
+    assert len(audio)==1 and audio[0]["source_asset_id"]=="tick"
+    assert [e["at_s"] for e in json.loads(out.with_suffix(".mix.json").read_text())["audio_tracks"]]==[.5,1.8]
+    assert not svideo.main(["verify","--plan",str(path),"--video",str(out),"--ledger",str(ledger)])
+    with pytest.raises(ValueError, match="duplicate"):
+        svideo.ae.events([dict(c,at_s=.5),dict(c,at_s=[.5,1.8])],4)
+    plan["audio_cues"][1]["resolved"] = dict(c["resolved"],license_id="other")
+    assert not svideo.rights.enforce_plan_rights(plan)["ok"]
+    plan["audio_cues"] = [dict(c, id="same", at_s=t) for t in (.5,1.8)]
+    assert not svideo.rights.enforce_plan_rights(plan)["ok"]
+
+
+def test_audio_disclosure_explains_action_without_claiming_it(tmp_path):
+    plan, n, s = small_film(tmp_path)
+    cue = pinned(s)
+    cue["resolved"]["ai_generated"] = True
+    plan.update(audio_cues=[cue], ai_disclosure_embedded="false")
+    result = svideo.rights.enforce_plan_rights(plan)
+    assert not result["ok"] and "片尾" in str(result["errors"])
+    assert plan["ai_disclosure_embedded"]=="false"
+    plan["ai_disclosure_embedded"] = True
+    assert svideo.rights.enforce_plan_rights(plan)["ok"]
