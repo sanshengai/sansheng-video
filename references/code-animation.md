@@ -8,6 +8,8 @@
 
 固定 HTML 渲染器为 **HyperFrames 0.8.72** + GSAP（需 Node >= 22；本 Skill 不自动下载运行时，首次检查运行 `python3 setup.py --check --runtime <hyperframes目录> --browser <chromium路径>`）。
 
+本页 HTML 渲染入口（`scripts/render_production.py`）只收 **30fps**；进入 `24fps` 叙事片的外部 3D 镜头在外部按 `24fps` 渲成成品片段后，再作为素材进入时间线（帧率口径见 [standards.md](standards.md)）。
+
 通用图解与系列出片用[系列制作](series.md)。以下为定制工程的原生入口。在 Skill 根调用脚本并将工程路径指向实际文件。时间线为唯一时间源。旁白、音效与混音命令只在用到时执行。
 
 ```sh

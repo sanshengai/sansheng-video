@@ -59,6 +59,10 @@ cat "$d/dispatch.json"
 
 若入口支持多参考，按实际附件逐项确认角色。依照[官方提示指南](https://dev.meta.ai/docs/skills/muse-video-2-guide.md)，图片、视频和音频各自按上传顺序从 1 编号，标签区分大小写。若第一张锁开场、第二张只借纸船纹理，可写 `Use @Image1 as the first frame. Match only the boat’s paper texture to @Image2.` 未附的媒体不写标签。
 
+- **节奏建议**：慢节奏连续动作可先试 10–15 秒，够动作自然展开即可。
+- **手绘质感与近景试拍**：2D 手绘风格的首帧保留细微纸纹与笔触更易保住手绘质感；正面近景投产前先拍单镜样片确认锁脸。
+- **720p 升 1080p**：原生输出为 720p（见 [model-facts.json](model-facts.json)），无平台放大时在后期用独立视频超分拉齐 1080p。
+
 ## 提交、恢复与验片
 
 1. 从清单取单镜 `prompt` 和 `muse` 参数。按[生产记录](production-ops.md)绑定单元、镜号、画幅、尝试编号和 `request_hash`。提交前登记 `SUBMIT_INTENT`，每次尝试只发一次，保存任务或会话标识。

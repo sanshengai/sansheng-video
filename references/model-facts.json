@@ -26,10 +26,10 @@
     "muse-video-2": {
       "name": "Muse Video 2",
       "seconds": "API 4–30 的整数秒，默认 10 秒；网页按可见选项",
+      "resolution": "原生固定 720p（24 fps，如 16:9 为 1280×720、9:16 为 720×1280）；无平台内建 1080p 放大",
       "references": "@Image1 从 1 计数，区分大小写",
-      "sources": ["https://dev.meta.ai/docs/muse-video"],
-      "checked": "2026-12-26",
-      "unverified": "官方提示指南核对时无法打开"
+      "sources": ["https://dev.meta.ai/docs/muse-video", "https://dev.meta.ai/docs/skills/muse-video-2-guide.md"],
+      "checked": "2026-12-31"
     },
     "grok-imagine-video-1.5": {
       "name": "Grok Imagine Video 1.5",

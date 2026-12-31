@@ -56,6 +56,9 @@
 | **推拉源图与单代像素** | 在 `1080p` 画布做 `k` 倍放大推拉或横移展卷（Pan & Zoom）的静态底图，**源图物理宽须 ≥ `round(1920 × k)`**（禁低分图插值充当长卷）；合成与叠字管线禁将视频拆成有损 JPEG 中间序列落盘再多代重编，也不把硬件编码草稿（`--hw-encode --draft-preview`）当作正式成片 | `source_review.py ken-burns`；`conform.py`；`render_overlay.py`；`export_web_delivery.py` |
 | **转场时长** | 默认硬切；同日/切场暗转（dip）**0.3s**；时间推移叠化（dissolve）**0.4–0.5s**；图形擦除/滑动 **0.45–0.6s** | 生成期 12 种转场选型与穿插编排见 [transitions.md](transitions.md) |
 
+- **24fps 叙事与外部 3D 镜头**：2D 手绘/动漫叙事及 3D×AI 混合剧情片的外部 3D 镜头原生按 `24fps` 直出（高速运动可按需做半帧间隔多采样拖影），交付验收显式传 `--fps 24`；科普、图解、数理与 HyperFrames 保持 `30fps` 不变。
+- **2D 细线插帧边界**：2D 细线与赛璐璐镜头默认不做全片光流插帧，确需插帧先看细线样片。
+
 ## 视频交付档位
 
 横屏默认 1920×1080，竖屏默认 1080×1920（`drama` / `documentary` / `speech` 默认要求短边 ≥1080p，面向平板/桌面的主课画布不降 720p；存量 720p 矢量成片不从 MP4 假放大，只读体检或显式小画幅传 `--size W H` / `--allow-sub1080`，改版时从源画布直出 1080p）。明确约定其他尺寸时按制作单验收，保留原生帧率，禁止为达标盲目缩小画面或复制帧。使用软件 `libx264` 输出 MP4、H.264 High（最高 Level 4.2，常规含 B 帧 `-bf 3`，拒绝 `Baseline` / `Main`、短边 ≥720p 的非纯静矢量 0 B 帧硬件低码率劣化流与 `draft_preview_only=1` 草稿片）、yuv420p、AAC 48 kHz（无声片无轨）。索引前置（默认加 `-chunk_duration 500000`），普通片 moov ≤512 KiB，开屏 ≤128 KiB；**超长片 `moov/ctts` 自适应保护**：时长 `>420s`（或 `>12600` 帧）自动启用 `-bf 6` + `b-pyramid=none:bframes=6:b-adapt=0` + `-chunk_duration 1000000`，时长 `>600s`（或 `>18000` 帧）自动升至 `-bf 8` + `b-pyramid=none:bframes=8:b-adapt=0` + `-chunk_duration 1000000`（导出时若 `moov` 仍超上限自动以紧凑参数重试一次）。自定义画幅和高帧率须先确认解码能力。

@@ -67,6 +67,12 @@ python3 scripts/compare_audio.py mix.mp4 revision.mp4 --start 0.25 --duration 3 
 3. **混音与响度命令**：
    - 双轨/多轨确定性包络混音（支持 `--vocal-eq-nudge` 温和挖出 1.8kHz 人声口袋）：`python3 scripts/mix_production_audio.py`
    - 独立两遍 EBU R128 响度归一：`python3 scripts/normalize_loudness.py input.mp4 --platform shipinhao --out output.mp4`（支持 `--lufs` 显式覆盖目标值，自动保持 48 kHz 采样率防时长漂移）。
+4. **计划有声的无对白/弱对白叙事片混音要点**：
+   - **适用边界**：仅适用于计划有声的无对白/弱对白叙事片；计划无声片（`--silent`）保持零音轨不补音，有旁白或对白片仍按 [standards.md](standards.md) 人声领衔。
+   - **按实听决定镜头原声去留**：干净贴画的原生拟音保留；含人声、配乐串音或明显失真时，在终混用 `svideo.py mix --source-audio replace` 替换。该参数会舍弃整条旧声轨，要留的原生拟音须另作声音条目传入；`raw/` 原片保留不可变。
+   - **重叠频段先听再微调**：拟音、环境声与配乐打架时先实听再小幅处理重叠频段，不套用一刀切频点。
+   - **情绪节点短暂留白**：允许在情绪节点短暂留白（在声音清单记 `skip: true`），静音起止做短淡化防爆音。
+   - **可选声音样片预演**：多镜开工前可先做短声音样片预演声景层级，计划无声片与单镜短片不适用。
 
 ## 三、便携开源素材与配音 CLI（无外部服务时可用）
 
