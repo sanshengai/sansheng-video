@@ -21,24 +21,116 @@ if _SCRIPT_DIR not in sys.path:
 import export_web_delivery as delivery  # noqa: E402
 
 
+def local_asset(root: Path | None, value: str) -> Path:
+    """Resolve a regular file below the document, including symlink checks."""
+    from pathlib import PureWindowsPath
+    if root is None or not isinstance(value, str) or not value.strip():
+        raise ValueError("Missing asset root or empty relative path")
+    rel = Path(value)
+    if rel.is_absolute() or PureWindowsPath(value).anchor or ".." in rel.parts or "\\" in value:
+        raise ValueError(f"Expected a relative path inside the document folder: {value}")
+    root = Path(root).resolve()
+    path = (root / rel).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise ValueError(f"Missing file or path outside document folder: {value}")
+    return path
+
+
+def local_face(root: Path | None, value: str, text: str):
+    """Pin the exact bytes used for measurement, glyph checks, output and reporting."""
+    import hashlib
+    import io
+    import unicodedata
+    from PIL import ImageFont
+    path = local_asset(root, value)
+    blob = path.read_bytes()
+    try:
+        face = ImageFont.truetype(io.BytesIO(blob), 96)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Invalid font_file: {value}") from exc
+    if not text.strip():
+        raise ValueError("Empty text for font_file")
+    missing = []
+    placeholder = face.getmask(chr(0x10ffff))
+    signature = bytes(placeholder)
+    for char in dict.fromkeys(text):
+        if char in " \n":
+            continue
+        if (unicodedata.category(char) in {"Cc", "Cf", "Cs"} or
+                0xFE00 <= ord(char) <= 0xFE0F or 0xE0100 <= ord(char) <= 0xE01EF):
+            raise ValueError(f"Unsupported control or variation selector U+{ord(char):04X}")
+        glyph = face.getmask(char)
+        if ((not glyph.getbbox() and not char.isspace()) or
+                (glyph.size == placeholder.size and bytes(glyph) == signature)):
+            missing.append(char)
+    if missing:
+        raise ValueError(f"font_file {value} missing glyphs: {''.join(missing)}")
+    family, style = face.getname()
+    metadata = {"font_file": value, "family": family, "style": style,
+                "sha256": hashlib.sha256(blob).hexdigest()}
+    return face, metadata
+
+
+
+def overlay_media(spec, root: Path, alpha_path: Path | None = None):
+    """Return the static image if any. Never let an image take the finite video branch."""
+    if "image" in spec and "alpha_video" in spec:
+        raise ValueError("Choose either image or alpha_video")
+    if ("image" in spec or "alpha_video" in spec) and "font_file" in (spec.get("props") or {}):
+        raise ValueError("font_file requires a rendered card")
+    if "image" in spec:
+        from PIL import Image
+        path = local_asset(root, spec["image"])
+        with Image.open(path) as im:
+            if im.format not in {"PNG", "WEBP"} or getattr(im, "n_frames", 1) != 1:
+                raise ValueError("image requires a single static PNG or WebP")
+            im.load()
+        return path
+    if "alpha_video" in spec:
+        if not alpha_path:
+            raise ValueError("Missing alpha_video")
+        if not alpha_path.is_file():
+            raise FileNotFoundError(f"Alpha overlay video missing: {alpha_path}")
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=format_name",
+             "-of", "default=nk=1:nw=1", str(alpha_path)],
+            capture_output=True, text=True, timeout=30,
+        )
+        kind = probe.stdout.strip()
+        if probe.returncode or not kind:
+            raise ValueError("Could not identify alpha_video")
+        if (alpha_path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff", ".avif"}
+                or kind.endswith("_pipe") or kind in {"image2", "gif", "apng", "webp", "ico"}):
+            raise ValueError("Still images must use image, not alpha_video")
+    return None
+
+
 def _load_font(size: int):
     from PIL import ImageFont
     for cand in (
         "/System/Library/Fonts/PingFang.ttc",
         "/System/Library/Fonts/STHeiti Medium.ttc",
+        # Keep legacy faces first so existing cards retain their exact glyphs.
+        Path.home() / "Library/Fonts/NotoSansCJKsc-Regular.otf",
+        *sorted(Path("/System/Library/AssetsV2/com_apple_MobileAsset_Font8").glob("*.asset/AssetData/PingFang.ttc")),
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
         "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ):
         if Path(cand).is_file():
             try:
+                if str(cand).endswith("NotoSansCJK-Regular.ttc") and "/opentype/" in str(cand):
+                    return ImageFont.truetype(cand, size, index=2)
                 return ImageFont.truetype(cand, size)
             except Exception:
                 pass
     return ImageFont.load_default()
 
 
-def render_card_png(spec: dict[str, Any], out_png: Path, *, canvas_w: int = 1920, canvas_h: int = 1080) -> tuple[Path, str, str]:
+def render_card_png(spec: dict[str, Any], out_png: Path, *, canvas_w: int = 1920,
+                    canvas_h: int = 1080, asset_root: Path | None = None,
+                    fonts: list[dict] | None = None) -> tuple[Path, str, str]:
     """Render a crisp transparent RGBA overlay PNG and return (png_path, x_expr, y_expr)."""
     from PIL import Image, ImageDraw
 
@@ -49,8 +141,16 @@ def render_card_png(spec: dict[str, Any], out_png: Path, *, canvas_w: int = 1920
     if not text:
         raise ValueError("Overlay card requires non-empty text")
 
+    fixed = None
+    if "font_file" in props:
+        text = str(props.get("text") or spec.get("text") or "")
+        fixed, info = local_face(asset_root, props["font_file"], text)
+
+    def main_font(size):
+        return fixed.font_variant(size=size) if fixed else _load_font(size)
+
     if template == "corner_citation":
-        font = _load_font(max(20, int(round(canvas_h * 0.020))))
+        font = main_font(max(20, int(round(canvas_h * 0.020))))
         dummy = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
         d = ImageDraw.Draw(dummy)
         bb = d.textbbox((0, 0), text, font=font)
@@ -62,7 +162,7 @@ def render_card_png(spec: dict[str, Any], out_png: Path, *, canvas_w: int = 1920
         d2.text((px - bb[0], py - bb[1]), text, font=font, fill=(248, 250, 252, 236))
         pos = ("W-w-28", "24")
     elif template == "chapter_card":
-        font_t = _load_font(max(26, int(round(canvas_h * 0.032))))
+        font_t = main_font(max(26, int(round(canvas_h * 0.032))))
         font_s = _load_font(max(20, int(round(canvas_h * 0.020))))
         dummy = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
         d = ImageDraw.Draw(dummy)
@@ -84,7 +184,7 @@ def render_card_png(spec: dict[str, Any], out_png: Path, *, canvas_w: int = 1920
             d2.text((24 - bs[0], 22 + th - bs[1]), subtitle, font=font_s, fill=(210, 230, 224, 230))
         pos = ("48", "H-h-120")
     else:  # stat_callout / generic pill
-        font = _load_font(max(24, int(canvas_h * 0.028)))
+        font = main_font(max(24, int(canvas_h * 0.028)))
         dummy = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
         d = ImageDraw.Draw(dummy)
         bb = d.textbbox((0, 0), text, font=font)
@@ -95,6 +195,12 @@ def render_card_png(spec: dict[str, Any], out_png: Path, *, canvas_w: int = 1920
         d2.text((22 - bb[0], 12 - bb[1]), text, font=font, fill=(255, 255, 255, 250))
         pos = ("(W-w)/2", "H-h-140")
 
+    if fixed:
+        margin_x, margin_y = {"chapter_card": (48, 120), "corner_citation": (28, 24)}.get(template, (0, 140))
+        if img.width + margin_x > canvas_w or img.height + margin_y > canvas_h:
+            raise ValueError("Title would extend beyond the canvas")
+        if fonts is not None:
+            fonts.append(info)
     out_png.parent.mkdir(parents=True, exist_ok=True)
     img.save(out_png)
     return out_png, pos[0], pos[1]
@@ -128,7 +234,7 @@ def _estimate_overlay_box(spec: dict[str, Any], *, canvas_w: int = 1920, canvas_
                 return (bx, by, bx + bw, by + bh)
         except (TypeError, ValueError):
             pass
-    if spec.get("alpha_video"):
+    if spec.get("alpha_video") or spec.get("image"):
         try:
             ax = float(spec.get("x", 0))
             ay = float(spec.get("y", 0))
@@ -206,6 +312,7 @@ def apply_sparse_overlays(
     allow_reoverlay: bool = False,
     allow_box_overlap: bool = False,
     profile: str = "drama",
+    asset_root: Path | None = None,
 ) -> dict[str, Any]:
     """Composite one or more timed overlays onto base_video in a single FFmpeg pass."""
     if hw_encode and not draft_preview:
@@ -236,6 +343,8 @@ def apply_sparse_overlays(
         filters: list[str] = []
         cur = "0:v"
         applied = 0
+        fonts = []
+        root = asset_root or base_video.parent
 
         for idx, ov in enumerate(overlays):
             t0 = float(ov.get("timeline_start", 0.0))
@@ -246,10 +355,9 @@ def apply_sparse_overlays(
             alpha_file = spec.get("alpha_video")
             inp_idx = idx + 1
 
+            apath = Path(alpha_file).resolve() if alpha_file else None
+            still = overlay_media(spec, root, apath)
             if alpha_file:
-                apath = Path(alpha_file).resolve()
-                if not apath.is_file():
-                    raise FileNotFoundError(f"Alpha overlay video missing: {apath}")
                 cmd.extend(["-itsoffset", f"{t0:.3f}", "-i", str(apath)])
                 x_expr, y_expr = str(spec.get("x", "0")), str(spec.get("y", "0"))
                 nxt = f"v{idx}"
@@ -258,7 +366,13 @@ def apply_sparse_overlays(
                     f"enable='between(t,{t0:.3f},{t1:.3f})':eof_action=pass:format=auto[{nxt}]"
                 )
             else:
-                png_path, x_expr, y_expr = render_card_png(spec, Path(tmpd) / f"ovl_{idx}.png", canvas_w=width, canvas_h=height)
+                if still:
+                    png_path, x_expr, y_expr = still, str(spec.get("x", "0")), str(spec.get("y", "0"))
+                else:
+                    png_path, x_expr, y_expr = render_card_png(
+                        spec, Path(tmpd) / f"ovl_{idx}.png", canvas_w=width, canvas_h=height,
+                        asset_root=root, fonts=fonts,
+                    )
                 cmd.extend(["-i", str(png_path)])
                 nxt = f"v{idx}"
                 filters.append(
@@ -295,7 +409,7 @@ def apply_sparse_overlays(
         if proc.returncode != 0 or not output.is_file():
             raise RuntimeError(f"Overlay composite failed: {proc.stderr[-350:]}")
 
-    return {"ok": True, "output": str(output), "overlays_applied": applied}
+    return {"ok": True, "output": str(output), "overlays_applied": applied, **({"fonts": fonts} if fonts else {})}
 
 
 def audit_imperative_draw_calls(
@@ -423,6 +537,7 @@ def main(argv: list[str] | None = None) -> int:
     res = apply_sparse_overlays(
         args.video, ovls, args.out, width=args.width, height=args.height,
         hw_encode=args.hw_encode, draft_preview=args.draft_preview, profile=args.profile,
+        asset_root=args.overlays_json.resolve().parent,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0

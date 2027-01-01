@@ -261,7 +261,14 @@ def assemble(edl_path: str, audio_path: Optional[str] = None,
         print("external audio requested: source audio is replaced, never mixed")
     if abs(expected_duration-timeline_end) > 1e-6:
         print(f"frame quantization: requested {timeline_end:.6f}s -> {expected_duration:.6f}s")
-    overlays = list(edl.get("overlay_tracks") or []) if apply_overlays else []
+    tracks = edl.get("overlay_tracks") or []
+    if not apply_overlays:
+        for track in tracks:
+            spec = track["spec"] if isinstance(track.get("spec"), dict) else track
+            if "image" in spec or "font_file" in (spec.get("props") or {}):
+                raise ValueError("Explicit title assets require --apply-overlays")
+    overlays = list(tracks) if apply_overlays else []
+    fonts = []
     if overlays:
         import render_overlay as ro
         for src_p in sorted(sources):
@@ -279,7 +286,7 @@ def assemble(edl_path: str, audio_path: Optional[str] = None,
         if profile == "splash" and audio_mode != "silent":
             raise ValueError("Splash requires explicit silent mode")
         segments = _extract_segments(
-            scenes, edl_path, tmpdir, fps, frames, width, height, audio_mode, channels, profile, overlays=overlays
+            scenes, edl_path, tmpdir, fps, frames, width, height, audio_mode, channels, profile, overlays=overlays, fonts=fonts
         )
         assembled = _concat_segments(segments, tmpdir)
         candidate = str(Path(tmpdir) / "candidate.mp4")
@@ -298,11 +305,13 @@ def assemble(edl_path: str, audio_path: Optional[str] = None,
                                       expected_size=(width, height), expected_fps=fps)
         # Atomic no-clobber publication on the same filesystem, after validation.
         os.link(candidate, output_path)
+    if fonts:
+        print(json.dumps({"fonts": fonts}, ensure_ascii=False))
     print("complete: " + output_path)
     return output_path
 
 
-def _extract_segments(scenes, edl_path, tmpdir, fps, frames, width, height, audio_mode, channels, profile, overlays=None):
+def _extract_segments(scenes, edl_path, tmpdir, fps, frames, width, height, audio_mode, channels, profile, overlays=None, fonts=None):
     """Video plus PCM intermediates avoid AAC priming gaps at each splice.
 
     When `overlays` (`overlay_tracks`) are provided, composites active overlays directly onto
@@ -320,17 +329,18 @@ def _extract_segments(scenes, edl_path, tmpdir, fps, frames, width, height, audi
                 raise ValueError(f"Overlay #{ov_idx} has invalid window [{t0}, {t1}]")
             spec = ov.get("spec") if isinstance(ov.get("spec"), dict) else ov
             alpha_file = spec.get("alpha_video")
-            if alpha_file:
-                apath = Path(_resolve(str(alpha_file), edl_path)).resolve()
-                if not apath.is_file():
-                    raise FileNotFoundError(f"Alpha overlay video missing: {apath}")
+            apath = Path(_resolve(str(alpha_file), edl_path)).resolve() if alpha_file else None
+            root = Path(edl_path).resolve().parent
+            still = ro.overlay_media(spec, root, apath)
+            if alpha_file or still:
                 prepared_overlays.append({
-                    "t0": t0, "t1": t1, "alpha_path": apath, "png_path": None,
+                    "t0": t0, "t1": t1, "alpha_path": apath, "png_path": still,
                     "x_expr": str(spec.get("x", "0")), "y_expr": str(spec.get("y", "0")),
                 })
             else:
                 png_path, x_expr, y_expr = ro.render_card_png(
-                    spec, Path(tmpdir) / f"ovl_card_{ov_idx}.png", canvas_w=width, canvas_h=height
+                    spec, Path(tmpdir) / f"ovl_card_{ov_idx}.png", canvas_w=width, canvas_h=height,
+                    asset_root=root, fonts=fonts,
                 )
                 prepared_overlays.append({
                     "t0": t0, "t1": t1, "alpha_path": None, "png_path": png_path,

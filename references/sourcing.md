@@ -51,3 +51,16 @@ python3 scripts/svideo.py verify --edl work/edl.json --grammar --ledger work/sou
 3. **无视觉裁决绝不 `ADMITTED`（`source_review.py` / `source_fulfill.py`）**：`exact` 必须同时满足**显式视觉证据（`visual` + `semantic_match ≥ 0.80` + 显式 `era_match ≥ 0.70`）+ 独立非视觉佐证（`caption/ocr/metadata/archive_record`）**，仅凭 metadata 或联系表缺失一律拒收。
 4. **先物理执行、后签发账本（`conform.py` → `rights.py`）**：`rights.py` 绝不虚构 `on_screen_verified`、`audio_stripped`、`ai_disclosure_embedded` 或 64 个零哈希；必须由 `conform.py` 真实转码、烧标、`ffprobe` 验音后才准放行。
 5. **跨文件防篡改绑定（`svideo.py verify`）**：强制核对 EDL 与 `source-ledger.json` 同项目、逐镜覆盖、等级一致、实际剪辑时长未超授权区间、磁盘真实 SHA-256 匹配且成片画幅/帧率/音轨符合计划。
+
+### 片名、章节标题与静态叠层
+
+在无字底片上排标题。EDL 的 overlay_tracks 每项填写 timeline_start、timeline_end（秒）和 spec。直接运行 assemble_edl.py 时加 `--apply-overlays`。示例依次为章节卡和预排好的静态透明片名。
+
+```json
+[
+  {"timeline_start":0,"timeline_end":2,"spec":{"template":"chapter_card","props":{"text":"春日来信","font_file":"fonts/title.ttf"}}},
+  {"timeline_start":2,"timeline_end":6,"spec":{"image":"art/title.png","x":64,"y":120}}
+]
+```
+
+字体和静态图用 EDL 或独立叠层 JSON 所在目录内的相对路径。制片单编成 EDL 时两者放同一目录。指定文件只影响卡片主行，保留副行和独立来源角标的原定样式。使用已授权文件的默认字面，缺字、文件无效、越界会终止。核对输出中的文件名、字面与 SHA-256。省略 font_file 时继续使用系统候选。静态图用 image，带透明通道的动态片段用 alpha_video，二者不能混用。未压入的来源角标会与标题分别编轨，确保位置互不遮挡。

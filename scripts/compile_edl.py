@@ -193,7 +193,7 @@ def compile_plan_to_edl_v2(
                 "timeline_end": t_end,
                 "spec": sh["overlay"],
             })
-        elif str(ff.get("on_screen_text") or "").strip() and not bool(ff.get("on_screen_verified", False)):
+        if str(ff.get("on_screen_text") or "").strip() and not bool(ff.get("on_screen_verified", False)):
             overlay_tracks.append({
                 "id": f"badge-{sid}",
                 "shot_id": sid,
